@@ -18,6 +18,8 @@ struct Config {
     int         max_binary_size      = 50 * 1024 * 1024;
     std::string log_file            = "";        // empty = console only
     int         log_level           = 1;         // 0=DEBUG 1=INFO 2=WARNING 3=ERROR
+    std::string agent_url           = "http://127.0.0.1:8090";
+    std::string agent_key           = "";
 };
 
 extern Config g_config;

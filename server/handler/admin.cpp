@@ -7,6 +7,7 @@
 #include "../config.hpp"
 #include "../util/crypto.hpp"
 #include "../util/logger.hpp"
+#include "../util/agent_notify.hpp"
 #include <sstream>
 #include <string>
 #include <cstdlib>
@@ -265,6 +266,7 @@ void register_admin_routes(httplib::Server& svr) {
         db->query(sql.str());
         int new_id = db->last_insert_id();
         LOG_INFO("Admin: question #" + std::to_string(new_id) + " (display_index=" + std::to_string(display_index) + ") created (title: " + title + ")");
+        notify_agent_reindex({new_id});
         res.status = 201;
         res.set_content("{\"ok\":true,\"id\":" + std::to_string(new_id) + ",\"display_index\":" + std::to_string(display_index) + "}", "application/json");
     });
@@ -344,10 +346,15 @@ void register_admin_routes(httplib::Server& svr) {
         if (tl > 0) add("time_limit", std::to_string(tl), true);
         if (ml > 0) add("memory_limit", std::to_string(ml), true);
         add("is_visible", vis ? "1" : "0", true);
+        if (body_has_key(body, "display_index")) {
+            int display_index = extract_int(body, "display_index");
+            if (display_index >= 0) add("display_index", std::to_string(display_index), true);
+        }
 
         sql << " WHERE id=" << qid;
         db->query(sql.str());
         LOG_INFO("Admin: question #" + std::to_string(qid) + " edited (visible: " + (vis ? "true" : "false") + ")");
+        notify_agent_reindex({qid});
         res.set_content("{\"ok\":true}", "application/json");
     });
 
@@ -364,6 +371,7 @@ void register_admin_routes(httplib::Server& svr) {
             return;
         }
         LOG_INFO("Admin: question #" + std::to_string(qid) + " deleted");
+        notify_agent_delete({qid});
         res.set_content("{\"ok\":true}", "application/json");
     });
 
@@ -685,6 +693,8 @@ void register_admin_routes(httplib::Server& svr) {
             db->query("UPDATE questions SET is_visible=0 WHERE id IN (" + ids_sql + ")");
         }
         LOG_INFO("Admin: batch operation '" + action + "' on questions [" + ids_str + "]");
+        if (action == "delete") notify_agent_delete(ids);
+        else notify_agent_reindex(ids);
         res.set_content("{\"ok\":true}", "application/json");
     });
 

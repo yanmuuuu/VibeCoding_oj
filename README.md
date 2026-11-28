@@ -16,6 +16,8 @@
 | 判题 | `/usr/bin/g++ -O2 -std=c++17` 编译，线程池调度；每题 `fork` 子进程，`setrlimit` 限制 CPU / 内存 / 输出 |
 | 模板 | ctemplate 渲染初始 HTML 骨架 |
 | 前端 | 原生 HTML / CSS / JS，Hash 路由 SPA，无 npm 构建；代码编辑用 ACE Editor |
+| 题目助手 | Python、FastAPI、LangGraph。只监听 `127.0.0.1`，按固定步骤做意图识别、检索、重排和回答 |
+| 助手数据 | PostgreSQL 存方法摘要、对话和偏好；Milvus 存方法摘要向量。题目原文仍在 MySQL |
 | 部署 | Nginx 反代 + systemd 常驻 + Certbot（Let's Encrypt）HTTPS |
 
 对外品牌名是 **MioOJ**。二进制、数据库和 systemd 服务名仍是 `vibeoj`。
@@ -30,6 +32,7 @@
 - **社区：** 讨论区与题目评论（Markdown、嵌套回复、点赞）、排行榜（简单 1 / 中等 2 / 困难 3，每题 AC 只计一次）、私信（未读角标、60 秒内撤回）、系统公告、他人公开主页
 - **录题：** 用户提交题面，管理员补标程和测试用例后审核；通过后写入正式题库，可不立即公开
 - **后台：** 统计、题目向导（基本信息 → 标程 → 测试用例）、标程一键生成期望输出、用户封禁与重置密码、公告与讨论管理
+- **题目助手：** 登录后打开 `#/assistant`，用自然语言从已公开题库里找题，或讲解某一道题的做法。推荐不返回完整解法；讲解只到步骤和复杂度，不提供可提交代码。隐藏题、标程和测试点不会进入助手
 - **界面：** 默认相册风暗色主题，设置里可切到 LeetCode 白模式；确认框统一为站内弹窗。代码草稿按「用户 + 题目」存在本地，换账号不会串稿
 
 用户可见题号是 `display_index`（从 0 起），和数据库自增 `id` 分开。
@@ -42,14 +45,20 @@
 浏览器 (Hash SPA)
     ↓ HTTPS
 Nginx → vibeoj (:8080) → MySQL
-              ↓
-         判题线程池
-         编译（限额）→ 每测试点 fork + setrlimit → 比对 stdout
+    │         ↓
+    │    判题线程池
+    │    编译（限额）→ 每测试点 fork + setrlimit → 比对 stdout
+    │
+    └─ /api/agent/health|chat|prefs → agent (:8090，仅本机)
+                                         ├─ 只读 MySQL 视图
+                                         ├─ PostgreSQL
+                                         └─ Milvus
 ```
 
 - 前端静态资源在 `web/`，由同一进程直接提供
 - 生产配置：`deploy/production.env`；本地：`deploy/local.env`（建议端口 8081）
-- 密钥只放环境变量，不进 Git
+- 助手配置：`agent/.env`（从 `agent/.env.example` 复制）。模型密钥、数据库密码和内部密钥只放环境变量，不进 Git
+- 用户可见题号是 `display_index`（从 0 起）。助手回答和题目卡片用这个编号，链接里的 id 才是 `questions.id`
 
 ---
 
@@ -68,6 +77,19 @@ make clean && make && make run-local
 # http://127.0.0.1:8081
 ```
 
+题目助手另外需要 PostgreSQL（启用 `pg_trgm`）和本机 Milvus。先执行 `server/db/migrate_agent.sql` 创建只读视图，再启动助手：
+
+```bash
+cd agent
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp .env.example .env   # 填写密钥、MySQL、PostgreSQL、Milvus
+.venv/bin/python -m app
+# http://127.0.0.1:8090
+```
+
+OJ 在保存、隐藏或删除题目后，会用 `VIBEOJ_AGENT_URL` 和 `VIBEOJ_AGENT_KEY` 通知助手更新索引。通知失败不影响题目本身。
+
 服务器更新：
 
 ```bash
@@ -84,6 +106,7 @@ bash deploy/update-prod.sh
 | 文件 | 说明 |
 |------|------|
 | [SPEC.md](SPEC.md) | 需求、API、表结构、判题流程、验收标准 |
+| [agent/spec.md](agent/spec.md) | 题目助手的检索、讲解、入库和接口 |
 | [deploy/运维手册.md](deploy/运维手册.md) | 更新、暂停、重启、日志 |
 
 ---

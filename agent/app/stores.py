@@ -1,0 +1,670 @@
+from __future__ import annotations
+
+import asyncio
+from functools import partial
+from pathlib import Path
+
+from .types import MethodView, Prefs, Profile, PublicQuestion, Round, SessionUser
+
+_QUESTION_COLUMNS = """
+id, display_index, title, description, input_format, output_format,
+sample_input, sample_output, difficulty, time_limit, memory_limit, is_visible, updated_at
+"""
+
+
+def keyword_sql(term_count: int) -> str:
+    likes = " OR ".join(["blob ILIKE %s"] * term_count)
+    return f"""
+        SELECT question_id
+        FROM (
+            SELECT question_id,
+                   (title || ' ' || keywords || ' ' || method_summary) AS blob
+            FROM question_profiles
+            WHERE milvus_synced = TRUE
+              AND method_summary <> ''
+              AND (%s = FALSE OR difficulty = %s)
+              AND NOT (question_id = ANY(%s))
+        ) AS candidates
+        WHERE {likes}
+        ORDER BY similarity(blob, %s) DESC
+        LIMIT %s
+    """
+
+
+def _like(term: str) -> str:
+    cleaned = term.replace("%", "").replace("_", "")
+    return f"%{cleaned}%"
+
+
+def _stamp(value) -> str:
+    if value is None:
+        return ""
+    if hasattr(value, "isoformat"):
+        return value.isoformat(sep=" ")
+    return str(value)
+
+
+def _question(row) -> PublicQuestion:
+    return PublicQuestion(
+        id=int(row[0]),
+        display_index=int(row[1] or 0),
+        title=row[2] or "",
+        description=row[3] or "",
+        input_format=row[4] or "",
+        output_format=row[5] or "",
+        sample_input=row[6] or "",
+        sample_output=row[7] or "",
+        difficulty=row[8] or "简单",
+        time_limit=int(row[9] or 1),
+        memory_limit=int(row[10] or 256),
+        is_visible=int(row[11] or 0),
+        updated_at=_stamp(row[12]),
+    )
+
+
+class MysqlStore:
+    def __init__(self, settings, executor) -> None:
+        self.settings = settings
+        self.executor = executor
+
+    def _connect(self):
+        import pymysql
+
+        return pymysql.connect(
+            host=self.settings.mysql_host,
+            port=self.settings.mysql_port,
+            user=self.settings.mysql_user,
+            password=self.settings.mysql_password,
+            database=self.settings.mysql_database,
+            charset="utf8mb4",
+            autocommit=True,
+            cursorclass=pymysql.cursors.Cursor,
+        )
+
+    async def _call(self, fn, *args):
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self.executor, partial(fn, *args))
+
+    def _ping(self) -> bool:
+        conn = self._connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1 FROM agent_question_public LIMIT 0")
+            return True
+        finally:
+            conn.close()
+
+    async def ping(self) -> bool:
+        try:
+            return bool(await self._call(self._ping))
+        except Exception:
+            return False
+
+    def _session(self, token: str):
+        conn = self._connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT user_id, username, is_banned FROM agent_session_auth WHERE token=%s",
+                    (token,),
+                )
+                row = cur.fetchone()
+            if not row:
+                return None
+            return SessionUser(int(row[0]), row[1] or "", int(row[2] or 0))
+        finally:
+            conn.close()
+
+    async def session(self, token: str):
+        return await self._call(self._session, token)
+
+    def _one(self, sql: str, params: tuple):
+        conn = self._connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql, params)
+                row = cur.fetchone()
+            return _question(row) if row else None
+        finally:
+            conn.close()
+
+    def _many(self, sql: str, params: tuple):
+        conn = self._connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql, params)
+                return [_question(row) for row in cur.fetchall()]
+        finally:
+            conn.close()
+
+    async def get_question(self, question_id: int):
+        return await self._call(
+            self._one,
+            f"SELECT {_QUESTION_COLUMNS} FROM agent_question_public WHERE id=%s",
+            (question_id,),
+        )
+
+    async def visible_by_display_index(self, display_index: int):
+        return await self._call(
+            self._many,
+            f"SELECT {_QUESTION_COLUMNS} FROM agent_question_public WHERE is_visible=1 AND display_index=%s ORDER BY id ASC",
+            (display_index,),
+        )
+
+    async def questions_by_ids(self, ids: list[int]):
+        if not ids:
+            return {}
+        placeholders = ", ".join(["%s"] * len(ids))
+
+        def run():
+            return self._many(
+                f"SELECT {_QUESTION_COLUMNS} FROM agent_question_public WHERE id IN ({placeholders})",
+                tuple(int(item) for item in ids),
+            )
+
+        rows = await self._call(run)
+        return {row.id: row for row in rows}
+
+    async def all_questions(self):
+        return await self._call(self._many, f"SELECT {_QUESTION_COLUMNS} FROM agent_question_public", ())
+
+    def _ac(self, user_id: int):
+        conn = self._connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT question_id FROM agent_submission_status WHERE user_id=%s AND status='AC'",
+                    (user_id,),
+                )
+                return {int(row[0]) for row in cur.fetchall()}
+        finally:
+            conn.close()
+
+    async def ac_ids(self, user_id: int):
+        return await self._call(self._ac, user_id)
+
+
+class PgStore:
+    def __init__(self, dsn: str, executor) -> None:
+        self.dsn = dsn
+        self.executor = executor
+
+    def _connect(self):
+        import psycopg
+
+        return psycopg.connect(self.dsn)
+
+    async def _call(self, fn, *args):
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self.executor, partial(fn, *args))
+
+    def ensure_schema(self) -> None:
+        sql_path = Path(__file__).resolve().parents[1] / "sql" / "postgres.sql"
+        script = sql_path.read_text(encoding="utf-8")
+        with self._connect() as conn:
+            conn.execute(script)
+            conn.commit()
+
+    def _ping(self) -> bool:
+        with self._connect() as conn:
+            conn.execute("SELECT 1 FROM question_profiles LIMIT 0")
+        return True
+
+    async def ping(self) -> bool:
+        try:
+            return bool(await self._call(self._ping))
+        except Exception:
+            return False
+
+    def _profile_from(self, row) -> Profile:
+        return Profile(
+            question_id=row[0],
+            display_index=row[1],
+            title=row[2] or "",
+            difficulty=row[3] or "",
+            source_updated_at=_stamp(row[4]),
+            method_summary=row[5] or "",
+            keywords=row[6] or "",
+            solution_summary=row[7] or "",
+            content_hash=row[8] or "",
+            milvus_synced=bool(row[9]),
+        )
+
+    def _get_profile(self, question_id: int):
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT question_id, display_index, title, difficulty, source_updated_at,
+                       method_summary, keywords, solution_summary, content_hash, milvus_synced
+                FROM question_profiles WHERE question_id=%s
+                """,
+                (question_id,),
+            ).fetchone()
+        return self._profile_from(row) if row else None
+
+    async def get_profile(self, question_id: int):
+        return await self._call(self._get_profile, question_id)
+
+    async def get_method(self, question_id: int):
+        profile = await self.get_profile(question_id)
+        if profile is None:
+            return None
+        return MethodView(
+            question_id=profile.question_id,
+            display_index=profile.display_index,
+            title=profile.title,
+            difficulty=profile.difficulty,
+            method_summary=profile.method_summary,
+            keywords=profile.keywords,
+            milvus_synced=profile.milvus_synced,
+        )
+
+    def _get_solution(self, question_id: int) -> str:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT solution_summary FROM question_profiles WHERE question_id=%s",
+                (question_id,),
+            ).fetchone()
+        return row[0] if row and row[0] else ""
+
+    async def get_solution(self, question_id: int) -> str:
+        return await self._call(self._get_solution, question_id)
+
+    def _upsert(self, profile: Profile) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO question_profiles (
+                    question_id, display_index, title, difficulty, source_updated_at,
+                    method_summary, keywords, solution_summary, content_hash, milvus_synced
+                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (question_id) DO UPDATE SET
+                    display_index=EXCLUDED.display_index,
+                    title=EXCLUDED.title,
+                    difficulty=EXCLUDED.difficulty,
+                    source_updated_at=EXCLUDED.source_updated_at,
+                    method_summary=EXCLUDED.method_summary,
+                    keywords=EXCLUDED.keywords,
+                    solution_summary=EXCLUDED.solution_summary,
+                    content_hash=EXCLUDED.content_hash,
+                    milvus_synced=EXCLUDED.milvus_synced,
+                    updated_at=NOW()
+                """,
+                (
+                    profile.question_id,
+                    profile.display_index,
+                    profile.title,
+                    profile.difficulty,
+                    profile.source_updated_at or None,
+                    profile.method_summary,
+                    profile.keywords,
+                    profile.solution_summary,
+                    profile.content_hash,
+                    profile.milvus_synced,
+                ),
+            )
+            conn.commit()
+
+    async def upsert_profile(self, profile: Profile) -> None:
+        await self._call(self._upsert, profile)
+
+    def _update_meta(self, question_id, display_index, title, difficulty, source_updated_at) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE question_profiles
+                SET display_index=%s, title=%s, difficulty=%s, source_updated_at=%s, updated_at=NOW()
+                WHERE question_id=%s
+                """,
+                (display_index, title, difficulty, source_updated_at or None, question_id),
+            )
+            conn.commit()
+
+    async def update_profile_meta(self, question_id, display_index, title, difficulty, source_updated_at) -> None:
+        await self._call(self._update_meta, question_id, display_index, title, difficulty, source_updated_at)
+
+    def _set_synced(self, question_id: int, synced: bool) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE question_profiles SET milvus_synced=%s, updated_at=NOW() WHERE question_id=%s",
+                (synced, question_id),
+            )
+            conn.commit()
+
+    async def set_milvus_synced(self, question_id: int, synced: bool) -> None:
+        await self._call(self._set_synced, question_id, synced)
+
+    def _delete_profile(self, question_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM question_profiles WHERE question_id=%s", (question_id,))
+            conn.commit()
+
+    async def delete_profile(self, question_id: int) -> None:
+        await self._call(self._delete_profile, question_id)
+
+    def _profile_ids(self):
+        with self._connect() as conn:
+            rows = conn.execute("SELECT question_id FROM question_profiles").fetchall()
+        return [int(row[0]) for row in rows]
+
+    async def list_profile_ids(self):
+        return await self._call(self._profile_ids)
+
+    def _keyword(self, terms, query_text, difficulty, exclude_ids, limit):
+        sql = keyword_sql(len(terms))
+        params = [bool(difficulty), difficulty or "", list(exclude_ids)]
+        params.extend(_like(term) for term in terms)
+        params.extend([query_text, limit])
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [int(row[0]) for row in rows]
+
+    async def keyword_search(self, terms, query_text, difficulty, exclude_ids, limit):
+        if not terms:
+            return []
+        return await self._call(self._keyword, list(terms), query_text, difficulty, set(exclude_ids), limit)
+
+    def _pending_add(self, question_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO agent_pending_deletes (question_id) VALUES (%s)
+                ON CONFLICT (question_id) DO UPDATE SET failed_at=NOW()
+                """,
+                (question_id,),
+            )
+            conn.commit()
+
+    def _pending_clear(self, question_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM agent_pending_deletes WHERE question_id=%s", (question_id,))
+            conn.commit()
+
+    def _pending_list(self):
+        with self._connect() as conn:
+            rows = conn.execute("SELECT question_id FROM agent_pending_deletes").fetchall()
+        return [int(row[0]) for row in rows]
+
+    async def add_pending(self, question_id: int) -> None:
+        await self._call(self._pending_add, question_id)
+
+    async def clear_pending(self, question_id: int) -> None:
+        await self._call(self._pending_clear, question_id)
+
+    async def list_pending(self):
+        return await self._call(self._pending_list)
+
+    def _create_conv(self, user_id: int) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "INSERT INTO agent_conversations (user_id) VALUES (%s) RETURNING id",
+                (user_id,),
+            ).fetchone()
+            conn.commit()
+        return int(row[0])
+
+    async def create_conversation(self, user_id: int) -> int:
+        return await self._call(self._create_conv, user_id)
+
+    def _owns(self, conversation_id: int, user_id: int) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM agent_conversations WHERE id=%s AND user_id=%s",
+                (conversation_id, user_id),
+            ).fetchone()
+        return row is not None
+
+    async def owns_conversation(self, conversation_id: int, user_id: int) -> bool:
+        return await self._call(self._owns, conversation_id, user_id)
+
+    def _prefs(self, user_id: int) -> Prefs:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT default_difficulty, skip_solved, focus_topics FROM user_agent_prefs WHERE user_id=%s",
+                (user_id,),
+            ).fetchone()
+        if not row:
+            return Prefs(user_id=user_id)
+        topics = row[2] if isinstance(row[2], list) else []
+        return Prefs(user_id=user_id, default_difficulty=row[0] or "", skip_solved=bool(row[1]), focus_topics=list(topics))
+
+    async def get_prefs(self, user_id: int) -> Prefs:
+        return await self._call(self._prefs, user_id)
+
+    def _delete_prefs(self, user_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM user_agent_prefs WHERE user_id=%s", (user_id,))
+            conn.commit()
+
+    async def delete_prefs(self, user_id: int) -> Prefs:
+        await self._call(self._delete_prefs, user_id)
+        return Prefs(user_id=user_id)
+
+    def _rounds(self, conversation_id: int, limit: int):
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT role, content_for_model
+                FROM (
+                    SELECT id, role, content_for_model
+                    FROM agent_messages
+                    WHERE conversation_id=%s
+                    ORDER BY id DESC
+                    LIMIT %s
+                ) AS recent
+                ORDER BY id ASC
+                """,
+                (conversation_id, limit * 2),
+            ).fetchall()
+        rounds = []
+        pending = None
+        for role, content in rows:
+            if role == "user":
+                pending = content or ""
+            elif role == "assistant" and pending is not None:
+                rounds.append(Round(pending, content or ""))
+                pending = None
+        return rounds[-limit:]
+
+    async def recent_rounds(self, conversation_id: int, limit: int):
+        return await self._call(self._rounds, conversation_id, limit)
+
+    def _last_recommend(self, conversation_id: int):
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT question_ids FROM agent_messages
+                WHERE conversation_id=%s AND role='assistant' AND intent='recommend'
+                ORDER BY id DESC LIMIT 1
+                """,
+                (conversation_id,),
+            ).fetchone()
+        if not row or not row[0]:
+            return []
+        return [int(item) for item in row[0]]
+
+    async def last_recommend_ids(self, conversation_id: int):
+        return await self._call(self._last_recommend, conversation_id)
+
+    def _last_locked(self, conversation_id: int):
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT locked_question_id FROM agent_messages
+                WHERE conversation_id=%s AND role='assistant'
+                ORDER BY id DESC LIMIT 1
+                """,
+                (conversation_id,),
+            ).fetchone()
+        if not row:
+            return None
+        return int(row[0]) if row[0] is not None else None
+
+    async def last_locked_id(self, conversation_id: int):
+        return await self._call(self._last_locked, conversation_id)
+
+    def _commit(self, payload: dict) -> None:
+        import json
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO agent_messages (
+                    conversation_id, role, content_public, content_for_model,
+                    question_ids, display_indexes, intent
+                ) VALUES (%s,'user',%s,%s,'[]'::jsonb,'[]'::jsonb,NULL)
+                """,
+                (payload["conversation_id"], payload["user_text"], payload["user_text"]),
+            )
+            conn.execute(
+                """
+                INSERT INTO agent_messages (
+                    conversation_id, role, content_public, content_for_model,
+                    question_ids, display_indexes, difficulty, skip_solved,
+                    locked_question_id, intent
+                ) VALUES (%s,'assistant',%s,%s,%s::jsonb,%s::jsonb,%s,%s,%s,%s)
+                """,
+                (
+                    payload["conversation_id"],
+                    payload["content_public"],
+                    payload["content_for_model"],
+                    json.dumps(payload["question_ids"]),
+                    json.dumps(payload["display_indexes"]),
+                    payload["difficulty"],
+                    payload["skip_solved"],
+                    payload["locked_question_id"],
+                    payload["intent"],
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO agent_checkpoints (conversation_id, intent, candidate_ids, filters)
+                VALUES (%s,%s,%s::jsonb,%s::jsonb)
+                ON CONFLICT (conversation_id) DO UPDATE SET
+                    intent=EXCLUDED.intent,
+                    candidate_ids=EXCLUDED.candidate_ids,
+                    filters=EXCLUDED.filters,
+                    updated_at=NOW()
+                """,
+                (
+                    payload["conversation_id"],
+                    payload["intent"],
+                    json.dumps(payload["candidate_ids"]),
+                    json.dumps(payload["filters"]),
+                ),
+            )
+            prefs = payload["prefs"]
+            if prefs is not None:
+                conn.execute(
+                    """
+                    INSERT INTO user_agent_prefs (user_id, default_difficulty, skip_solved, focus_topics)
+                    VALUES (%s,%s,%s,%s::jsonb)
+                    ON CONFLICT (user_id) DO UPDATE SET
+                        default_difficulty=EXCLUDED.default_difficulty,
+                        skip_solved=EXCLUDED.skip_solved,
+                        focus_topics=EXCLUDED.focus_topics,
+                        updated_at=NOW()
+                    """,
+                    (
+                        prefs.user_id,
+                        prefs.default_difficulty,
+                        prefs.skip_solved,
+                        json.dumps(prefs.focus_topics),
+                    ),
+                )
+            conn.commit()
+
+    async def commit_turn(self, **payload) -> None:
+        await self._call(self._commit, payload)
+
+
+class CompositeRepo:
+    """MySQL 只读题目和登录，PostgreSQL 保存档案、对话和 checkpoint。"""
+
+    def __init__(self, mysql: MysqlStore, pg: PgStore) -> None:
+        self.mysql = mysql
+        self.pg = pg
+
+    async def ping_mysql(self) -> bool:
+        return await self.mysql.ping()
+
+    async def ping_pg(self) -> bool:
+        return await self.pg.ping()
+
+    async def session(self, token: str):
+        return await self.mysql.session(token)
+
+    async def get_question(self, question_id: int):
+        return await self.mysql.get_question(question_id)
+
+    async def visible_by_display_index(self, display_index: int):
+        return await self.mysql.visible_by_display_index(display_index)
+
+    async def questions_by_ids(self, ids: list[int]):
+        return await self.mysql.questions_by_ids(ids)
+
+    async def all_questions(self):
+        return await self.mysql.all_questions()
+
+    async def ac_ids(self, user_id: int):
+        return await self.mysql.ac_ids(user_id)
+
+    async def get_profile(self, question_id: int):
+        return await self.pg.get_profile(question_id)
+
+    async def get_method(self, question_id: int):
+        return await self.pg.get_method(question_id)
+
+    async def get_solution(self, question_id: int):
+        return await self.pg.get_solution(question_id)
+
+    async def upsert_profile(self, profile: Profile):
+        await self.pg.upsert_profile(profile)
+
+    async def update_profile_meta(self, question_id, display_index, title, difficulty, source_updated_at):
+        await self.pg.update_profile_meta(question_id, display_index, title, difficulty, source_updated_at)
+
+    async def set_milvus_synced(self, question_id: int, synced: bool):
+        await self.pg.set_milvus_synced(question_id, synced)
+
+    async def delete_profile(self, question_id: int):
+        await self.pg.delete_profile(question_id)
+
+    async def list_profile_ids(self):
+        return await self.pg.list_profile_ids()
+
+    async def keyword_search(self, terms, query_text, difficulty, exclude_ids, limit):
+        return await self.pg.keyword_search(terms, query_text, difficulty, exclude_ids, limit)
+
+    async def add_pending(self, question_id: int):
+        await self.pg.add_pending(question_id)
+
+    async def clear_pending(self, question_id: int):
+        await self.pg.clear_pending(question_id)
+
+    async def list_pending(self):
+        return await self.pg.list_pending()
+
+    async def create_conversation(self, user_id: int):
+        return await self.pg.create_conversation(user_id)
+
+    async def owns_conversation(self, conversation_id: int, user_id: int):
+        return await self.pg.owns_conversation(conversation_id, user_id)
+
+    async def get_prefs(self, user_id: int):
+        return await self.pg.get_prefs(user_id)
+
+    async def delete_prefs(self, user_id: int):
+        return await self.pg.delete_prefs(user_id)
+
+    async def recent_rounds(self, conversation_id: int, limit: int):
+        return await self.pg.recent_rounds(conversation_id, limit)
+
+    async def last_recommend_ids(self, conversation_id: int):
+        return await self.pg.last_recommend_ids(conversation_id)
+
+    async def last_locked_id(self, conversation_id: int):
+        return await self.pg.last_locked_id(conversation_id)
+
+    async def commit_turn(self, **payload):
+        await self.pg.commit_turn(**payload)

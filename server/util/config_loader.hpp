@@ -35,4 +35,6 @@ inline void load_config_from_env(Config& c) {
     c.max_binary_size = cfg_env_int("VIBEOJ_MAX_BINARY_SIZE", c.max_binary_size);
     c.log_file = cfg_env("VIBEOJ_LOG_FILE", c.log_file);
     c.log_level = cfg_env_int("VIBEOJ_LOG_LEVEL", c.log_level);
+    c.agent_url = cfg_env("VIBEOJ_AGENT_URL", c.agent_url);
+    c.agent_key = cfg_env("VIBEOJ_AGENT_KEY", c.agent_key);
 }

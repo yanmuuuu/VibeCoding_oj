@@ -3,6 +3,7 @@
 #include "../middleware/auth.hpp"
 #include "../util/json_extract.hpp"
 #include "../util/logger.hpp"
+#include "../util/agent_notify.hpp"
 #include <sstream>
 #include <string>
 #include <algorithm>
@@ -675,6 +676,7 @@ void register_proposal_routes(httplib::Server& svr) {
         db->query(upd.str());
         mysql_free_result(result);
 
+        notify_agent_reindex({qid});
         LOG_INFO("Admin approved proposal #" + std::to_string(pid) + " -> question #" + std::to_string(qid));
         std::ostringstream resp;
         resp << "{\"ok\":true,\"question_id\":" << qid << ",\"display_index\":" << display_index << "}";

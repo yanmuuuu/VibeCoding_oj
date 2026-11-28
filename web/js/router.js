@@ -43,6 +43,7 @@ const App = {
         const navbar = $('#navbar');
         const navLinks = $('#nav-links');
         const navProblems = $('#nav-problems');
+        const navAssistant = $('#nav-assistant');
         const navSets = $('#nav-sets');
         const navAnnounce = $('#nav-announcements');
         const navDiscussions = $('#nav-discussions');
@@ -60,6 +61,7 @@ const App = {
 
         if (this.user) {
             if (navProblems) navProblems.style.display = '';
+            if (navAssistant) navAssistant.style.display = '';
             if (navSets) navSets.style.display = '';
             if (navLeaderboard) navLeaderboard.style.display = '';
             if (navDiscussions) navDiscussions.style.display = '';
@@ -72,6 +74,7 @@ const App = {
             if (typeof updateMessageBadge === 'function') updateMessageBadge();
         } else {
             if (navProblems) navProblems.style.display = 'none';
+            if (navAssistant) navAssistant.style.display = 'none';
             if (navSets) navSets.style.display = 'none';
             if (navLeaderboard) navLeaderboard.style.display = 'none';
             if (navDiscussions) navDiscussions.style.display = 'none';
@@ -86,6 +89,7 @@ const App = {
     highlightNav(hash) {
         var activeId = null;
         if (hash === '/problems' || hash.indexOf('/problems/') === 0) activeId = 'nav-problems';
+        else if (hash === '/assistant') activeId = 'nav-assistant';
         else if (hash === '/sets' || hash.indexOf('/sets/') === 0) activeId = 'nav-sets';
         else if (hash === '/announcements') activeId = 'nav-announcements';
         else if (hash === '/discussions' || hash.indexOf('/discussions/') === 0) activeId = 'nav-discussions';
@@ -95,7 +99,7 @@ const App = {
         else if (hash === '/messages') activeId = 'nav-messages';
         else if (hash.indexOf('/admin') === 0) activeId = 'nav-admin';
         else if (hash === '/login' || hash === '/register') activeId = 'nav-login';
-        ['nav-problems', 'nav-sets', 'nav-announcements', 'nav-discussions', 'nav-user', 'nav-admin', 'nav-login', 'nav-leaderboard', 'nav-messages', 'nav-proposals-submit'].forEach(function(id) {
+        ['nav-problems', 'nav-assistant', 'nav-sets', 'nav-announcements', 'nav-discussions', 'nav-user', 'nav-admin', 'nav-login', 'nav-leaderboard', 'nav-messages', 'nav-proposals-submit'].forEach(function(id) {
             var el = document.getElementById(id);
             if (el) el.classList.toggle('nav-active', id === activeId);
         });
@@ -134,6 +138,7 @@ const App = {
             '/login': 'login',
             '/register': 'register',
             '/problems': 'problems',
+            '/assistant': 'assistant',
             '/sets': 'problemSets',
             '/user': 'userCenter',
             '/admin': 'admin',
@@ -209,6 +214,7 @@ const App = {
                 case 'login': await renderLogin(main); break;
                 case 'register': await renderRegister(main); break;
                 case 'problems': await renderProblems(main); break;
+                case 'assistant': await renderAssistant(main); break;
                 case 'problemSets': await renderProblemSets(main); break;
                 case 'problemSetDetail': await renderProblemSetDetail(main); break;
                 case 'problemDetail': await renderProblemDetail(main); break;

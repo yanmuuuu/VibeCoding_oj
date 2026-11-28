@@ -1,0 +1,18 @@
+DISCLAIMER = "这是根据题面生成的讲法，不是站内标程，也不保证与判题数据一致"
+NOT_REFERENCE = "这不是站内标程，也不保证与判题数据一致。"
+CODE_FENCE_REPLACEMENT = "这里只讲步骤，不提供可提交代码"
+HIDDEN = "题号不存在或未公开"
+CHITCHAT = (
+    "我只能根据本站已经公开的题目来推荐或讲解。"
+    "可以说「推荐几道二叉树的题」，或者「讲一下第 3 题」。"
+)
+NO_ORDINAL = "请给出展示题号，我才能定位上一轮推荐里的题目。"
+ORDINAL_MISSING = "上一轮推荐里没有这一道，请给出展示题号。"
+NEED_INDEX = "请给出展示题号。"
+PICK_ONE = "请指定其中一道题。"
+BUSY = "助手忙，请稍后再试"
+CONV_BUSY = "上一轮还在回答"
+GENERIC_ERROR = "助手暂时无法回答"
+ABSENT_METHOD = "摘要里没有这种方法，下面只讲笔记里已有的做法。"
+DATA_BEGIN = "<<<DATA>>>"
+DATA_END = "<<<END>>>"

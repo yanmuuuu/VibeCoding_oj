@@ -18,3 +18,9 @@ deploy/ssl/*.crt
 # 编辑器
 .vscode/
 .idea/
+
+# Python
+__pycache__/
+.pytest_cache/
+*.pyc
+.venv/
