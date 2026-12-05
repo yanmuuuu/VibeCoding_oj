@@ -205,6 +205,9 @@ const App = {
 
         const peerUserId = params.get('user') ? parseInt(params.get('user'), 10) : null;
 
+        main.classList.toggle('content-chat', page === 'assistant');
+        document.body.classList.toggle('assistant-view', page === 'assistant');
+
         try {
             if ((page === 'login' || page === 'register') && this.user) {
                 this.navigate('#/problems');
