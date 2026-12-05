@@ -1,22 +1,32 @@
 const API = {
-    async request(method, path, body) {
+    async request(method, path, body, timeoutMs) {
         const opts = { method, credentials: 'same-origin' };
         if (body) {
             opts.headers = { 'Content-Type': 'application/json' };
             opts.body = JSON.stringify(body);
         }
-        const resp = await fetch(path, opts);
-        const data = await resp.json();
-        if (resp.status === 401) {
-            App.user = null;
-            App.navigate('#/login');
-            throw new Error('Not authenticated');
+        const controller = new AbortController();
+        const timer = setTimeout(function() { controller.abort(); }, timeoutMs || 8000);
+        opts.signal = controller.signal;
+        try {
+            const resp = await fetch(path, opts);
+            const data = await resp.json();
+            if (resp.status === 401) {
+                App.user = null;
+                App.navigate('#/login');
+                throw new Error('Not authenticated');
+            }
+            if (!resp.ok) throw new Error(data.error || 'Request failed');
+            return data;
+        } catch (e) {
+            if (e && e.name === 'AbortError') throw new Error('请求超时');
+            throw e;
+        } finally {
+            clearTimeout(timer);
         }
-        if (!resp.ok) throw new Error(data.error || 'Request failed');
-        return data;
     },
     get(path) { return this.request('GET', path); },
-    post(path, body) { return this.request('POST', path, body); },
+    post(path, body, timeoutMs) { return this.request('POST', path, body, timeoutMs); },
     put(path, body) { return this.request('PUT', path, body); },
     del(path) { return this.request('DELETE', path); },
 
@@ -60,7 +70,7 @@ const API = {
     deleteBackground() { return this.post('/api/backgrounds/delete'); },
     getAdminStats() { return this.get('/api/admin/stats'); },
     batchQuestions(action, ids) { return this.post('/api/admin/questions/batch', {action, ids: ids.join(',')}); },
-    generateOutputs(code, input_data) { return this.post('/api/admin/reference/generate', {code, input_data}); },
+    generateOutputs(code, input_data) { return this.post('/api/admin/reference/generate', {code, input_data}, 120000); },
     getAdminUsers(page, search) { return this.get('/api/admin/users?page=' + (page||1) + (search ? '&search=' + encodeURIComponent(search) : '')); },
     deleteUser(id) { return this.del('/api/admin/users/' + id); },
     toggleUserAdmin(id, is_admin) { return this.put('/api/admin/users/' + id + '/admin', {is_admin}); },

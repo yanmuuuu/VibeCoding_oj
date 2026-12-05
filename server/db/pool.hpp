@@ -1,11 +1,12 @@
 #pragma once
 #include <mysql/mysql.h>
 #include <string>
-#include <vector>
 #include <memory>
 #include <mutex>
 #include <condition_variable>
 #include <queue>
+#include <thread>
+#include <atomic>
 #include <stdexcept>
 
 class DbConn {
@@ -36,6 +37,10 @@ public:
 private:
     MYSQL* create_connection();
     bool validate_connection(MYSQL* conn);
+    void keepalive_loop();
+    void keepalive_round();
+    void keepalive_one();
+    void refill_idle();
 
     std::string host_;
     int port_;
@@ -47,6 +52,10 @@ private:
     std::condition_variable cv_;
     int pool_size_;
     int in_use_;
+    std::thread keepalive_thread_;
+    std::mutex stop_mutex_;
+    std::condition_variable stop_cv_;
+    std::atomic<bool> stop_;
 };
 
 extern DbPool* g_db;

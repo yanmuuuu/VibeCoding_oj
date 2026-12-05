@@ -11,7 +11,7 @@
 | 层 | 选型 |
 |----|------|
 | 后端 | C++17，单进程 `vibeoj`（[cpp-httplib](https://github.com/yhirose/cpp-httplib) 同时提供 REST API 与静态文件） |
-| 数据库 | MySQL，自研连接池（`mysql_ping` 健康检查 + 获取超时） |
+| 数据库 | MySQL，自研连接池（默认 32 条；借出前 `mysql_ping`，读写超时 5 秒；每 60 秒保活；会话 `wait_timeout` 7 天） |
 | 认证 | Argon2id 密码哈希，随机 token 写入 `sessions`，Cookie 维持登录态 |
 | 判题 | `/usr/bin/g++ -O2 -std=c++17` 编译，线程池调度；每题 `fork` 子进程，`setrlimit` 限制 CPU / 内存 / 输出 |
 | 模板 | ctemplate 渲染初始 HTML 骨架 |
@@ -56,6 +56,7 @@ Nginx → vibeoj (:8080) → MySQL
                                          └─ Milvus
 ```
 
+- 数据库连接池默认 32 条（`VIBEOJ_DB_POOL_SIZE`），网页请求和判题线程共用。空闲连接由后台每分钟检查并换掉，避免隔夜后第一次打开页面卡在重连上
 - 前端静态资源在 `web/`，由同一进程直接提供
 - 生产配置：`deploy/production.env`；本地：`deploy/local.env`（建议端口 8081）
 - 助手配置：`agent/.env`（从 `agent/.env.example` 复制）。模型密钥、数据库密码和内部密钥只放环境变量，不进 Git

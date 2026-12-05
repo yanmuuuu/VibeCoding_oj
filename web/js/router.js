@@ -1,6 +1,9 @@
 const App = {
     user: null,
     currentPage: null,
+    _wanted: null,
+    _painted: null,
+    _renderLoop: null,
     async init() {
         await this.loadUser();
         window.addEventListener('hashchange', () => this.route());
@@ -116,9 +119,32 @@ const App = {
     navigate(hash) {
         window.location.hash = hash;
     },
+    setNavProgress(on) {
+        let bar = document.getElementById('nav-progress');
+        if (!bar) {
+            bar = document.createElement('div');
+            bar.id = 'nav-progress';
+            document.body.appendChild(bar);
+        }
+        bar.classList.toggle('active', !!on);
+    },
     route() {
         const raw = window.location.hash.slice(1) || '/';
-        this.render(raw);
+        this._wanted = raw;
+        if (this._renderLoop) return;
+        this._renderLoop = this._drain();
+    },
+    async _drain() {
+        try {
+            while (this._wanted !== this._painted) {
+                const target = this._wanted;
+                await this.render(target);
+                if (this._wanted === target) this._painted = target;
+            }
+        } finally {
+            this._renderLoop = null;
+            if (this._wanted !== this._painted) this.route();
+        }
     },
     async render(rawHash) {
         const qIdx = rawHash.indexOf('?');
@@ -127,11 +153,12 @@ const App = {
         const params = new URLSearchParams(queryStr);
 
         const main = $('#content');
-        main.classList.add('page-leaving');
-        await new Promise(function(r) { setTimeout(r, 140); });
-        main.classList.remove('page-leaving');
-        main.innerHTML = '';
         this.highlightNav(path);
+        let progressOn = false;
+        const progressTimer = setTimeout(() => {
+            progressOn = true;
+            this.setNavProgress(true);
+        }, 80);
 
         const routes = {
             '/': 'login',
@@ -156,6 +183,10 @@ const App = {
             '/proposals/submit': 'proposalSubmit',
             '/404': 'notFound',
         };
+
+        ['problemId', 'setId', 'submissionId', 'discussionId', 'userId', 'proposalId', 'questionId'].forEach(function(key) {
+            delete main.dataset[key];
+        });
 
         let page = routes[path];
         if (!page) {
@@ -208,12 +239,15 @@ const App = {
         main.classList.toggle('content-chat', page === 'assistant');
         document.body.classList.toggle('assistant-view', page === 'assistant');
 
+        let painted = true;
         try {
-            if ((page === 'login' || page === 'register') && this.user) {
-                this.navigate('#/problems');
-                return;
-            }
-            switch (page) {
+            try {
+                if ((page === 'login' || page === 'register') && this.user) {
+                    this.navigate('#/problems');
+                    painted = false;
+                    return;
+                }
+                switch (page) {
                 case 'login': await renderLogin(main); break;
                 case 'register': await renderRegister(main); break;
                 case 'problems': await renderProblems(main); break;
@@ -236,15 +270,21 @@ const App = {
                 case 'userProfile': await renderUserProfile(main); break;
                 default: renderNotFound(main); break;
             }
-        } catch(e) {
-            if (e.message === 'Not authenticated') return;
-            renderError(main, e.message);
+            } catch(e) {
+                if (e.message === 'Not authenticated') painted = false;
+                else renderError(main, e.message);
+            }
+            if (painted) {
+                main.classList.add('page-enter');
+                requestAnimationFrame(function() {
+                    main.classList.remove('page-enter');
+                });
+                this.currentPage = page;
+            }
+        } finally {
+            clearTimeout(progressTimer);
+            if (progressOn) this.setNavProgress(false);
         }
-        main.classList.add('page-enter');
-        requestAnimationFrame(function() {
-            main.classList.remove('page-enter');
-        });
-        this.currentPage = page;
     }
 };
 
