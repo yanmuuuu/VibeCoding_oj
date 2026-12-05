@@ -49,11 +49,9 @@ MYSQL* DbPool::create_connection() {
     mysql_options(conn, MYSQL_SET_CHARSET_NAME, "utf8mb4");
     unsigned int connect_timeout = kConnectTimeoutSec;
     unsigned int rw_timeout = kRwTimeoutSec;
-    bool reconnect = false;
     mysql_options(conn, MYSQL_OPT_CONNECT_TIMEOUT, &connect_timeout);
     mysql_options(conn, MYSQL_OPT_READ_TIMEOUT, &rw_timeout);
     mysql_options(conn, MYSQL_OPT_WRITE_TIMEOUT, &rw_timeout);
-    mysql_options(conn, MYSQL_OPT_RECONNECT, &reconnect);
     if (!mysql_real_connect(conn, host_.c_str(), user_.c_str(), pass_.c_str(),
                             db_.c_str(), port_, nullptr, 0)) {
         std::string err = mysql_error(conn);
