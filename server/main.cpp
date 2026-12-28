@@ -117,7 +117,9 @@ int main() {
 
     httplib::Server svr;
 
-    // Keep-alive timeout to prevent stale connections
+    // Nginx keeps browser connections alive. This blocking server would tie
+    // up one worker per idle upstream socket until its next request.
+    svr.set_keep_alive_max_count(1);
     svr.set_keep_alive_timeout(5);
 
     // Error handler: always return valid JSON for API routes, HTML for others
