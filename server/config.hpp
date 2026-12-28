@@ -8,7 +8,7 @@ struct Config {
     std::string db_user       = "VibeOJUser";
     std::string db_password   = "";              // 通过环境变量 VIBEOJ_DB_PASSWORD 注入，见 deploy/*.env
     std::string db_name       = "vibeoj";
-    int         db_pool_size  = 32;
+    int         db_pool_size  = 12;
     std::string web_root      = "web";
     std::string tmp_dir       = "/tmp/oj";
     int         judge_workers = 4;

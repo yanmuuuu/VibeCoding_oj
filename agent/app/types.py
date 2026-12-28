@@ -66,3 +66,7 @@ class Prefs:
 class Round:
     user_text: str
     content_for_model: str
+    intent: str = ""
+    difficulty: str = ""
+    skip_solved: bool = False
+    question_ids: tuple[int, ...] = ()

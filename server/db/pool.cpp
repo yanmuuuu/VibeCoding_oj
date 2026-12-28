@@ -7,13 +7,13 @@ namespace {
 
 const unsigned int kConnectTimeoutSec = 3;
 const unsigned int kRwTimeoutSec = 5;
-const int kKeepaliveIntervalSec = 60;
+
 
 }  // namespace
 
 void DbConn::query(const std::string& sql) {
     if (mysql_query(conn_, sql.c_str()) != 0) {
-        throw std::runtime_error(std::string("MySQL query error: ") + mysql_error(conn_) + " | SQL: " + sql);
+        throw std::runtime_error(std::string("MySQL query error: ") + mysql_error(conn_));
     }
 }
 
@@ -65,9 +65,6 @@ MYSQL* DbPool::create_connection() {
         LOG_ERROR("DB pool: SET time_zone failed: " + err);
         throw std::runtime_error("MySQL set time_zone failed: " + err);
     }
-    if (mysql_query(conn, "SET SESSION wait_timeout = 604800") != 0) {
-        LOG_WARNING(std::string("DB pool: SET wait_timeout failed: ") + mysql_error(conn));
-    }
     return conn;
 }
 
@@ -78,164 +75,80 @@ bool DbPool::validate_connection(MYSQL* conn) {
     return false;
 }
 
-void DbPool::keepalive_one() {
-    MYSQL* conn = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (stop_ || pool_.empty()) return;
-        conn = pool_.front();
-        pool_.pop();
-        ++in_use_;
-    }
-
-    bool ok = false;
-    try {
-        if (!validate_connection(conn)) {
-            conn = create_connection();
-        }
-        ok = true;
-    } catch (const std::exception& e) {
-        LOG_ERROR(std::string("DB pool: keepalive replace failed: ") + e.what());
-        conn = nullptr;
-    } catch (...) {
-        LOG_ERROR("DB pool: keepalive replace failed");
-        conn = nullptr;
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (ok && conn) pool_.push(conn);
-        --in_use_;
-    }
-    cv_.notify_one();
-}
-
-void DbPool::refill_idle() {
-    while (!stop_) {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (static_cast<int>(pool_.size()) + in_use_ >= pool_size_) return;
-            ++in_use_;
-        }
-        MYSQL* conn = nullptr;
-        try {
-            conn = create_connection();
-        } catch (const std::exception& e) {
-            LOG_ERROR(std::string("DB pool: refill failed: ") + e.what());
-            std::lock_guard<std::mutex> lock(mutex_);
-            --in_use_;
-            cv_.notify_one();
-            return;
-        }
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            pool_.push(conn);
-            --in_use_;
-        }
-        cv_.notify_one();
-    }
-}
-
-void DbPool::keepalive_round() {
-    int n = 0;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        n = static_cast<int>(pool_.size());
-    }
-    for (int i = 0; i < n && !stop_; ++i) {
-        keepalive_one();
-    }
-    if (!stop_) refill_idle();
-}
-
-void DbPool::keepalive_loop() {
-    mysql_thread_init();
-    std::unique_lock<std::mutex> lock(stop_mutex_);
-    while (!stop_) {
-        if (stop_cv_.wait_for(lock, std::chrono::seconds(kKeepaliveIntervalSec),
-                              [this] { return stop_.load(); })) {
-            break;
-        }
-        lock.unlock();
-        keepalive_round();
-        lock.lock();
-    }
-    lock.unlock();
-    mysql_thread_end();
-}
-
 DbPool::DbPool(const std::string& host, int port, const std::string& user,
                const std::string& pass, const std::string& db, int size)
-    : host_(host), port_(port), user_(user), pass_(pass), db_(db), pool_size_(size), in_use_(0), stop_(false) {
-    for (int i = 0; i < size; ++i) {
-        pool_.push(create_connection());
-    }
-    LOG_INFO("DB pool initialized with " + std::to_string(size) + " connections to " + host + ":" + std::to_string(port) + "/" + db);
-    keepalive_thread_ = std::thread([this] { keepalive_loop(); });
+    : host_(host), port_(port), user_(user), pass_(pass), db_(db), pool_size_(size), in_use_(0) {
+    if (size < 1) throw std::invalid_argument("DB pool size must be positive");
+    // Verify credentials once. Grow on demand, never refill in the background.
+    pool_.push(create_connection());
+    LOG_INFO("DB pool ready, limit " + std::to_string(size));
 }
 
 DbPool::~DbPool() {
-    {
-        std::lock_guard<std::mutex> lock(stop_mutex_);
-        stop_ = true;
-    }
-    stop_cv_.notify_all();
-    if (keepalive_thread_.joinable()) keepalive_thread_.join();
     while (!pool_.empty()) {
         mysql_close(pool_.front());
         pool_.pop();
     }
-    LOG_INFO("DB pool destroyed");
 }
 
 std::shared_ptr<DbConn> DbPool::acquire(int timeout_ms) {
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
     MYSQL* conn = nullptr;
-    bool need_create = false;
-    {
-        std::unique_lock<std::mutex> lock(mutex_);
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-        while (pool_.empty() && in_use_ >= pool_size_) {
-            if (cv_.wait_until(lock, deadline) == std::cv_status::timeout &&
-                pool_.empty() && in_use_ >= pool_size_) {
-                throw std::runtime_error("DB pool: acquire timeout after " + std::to_string(timeout_ms) + "ms, all connections busy");
-            }
-        }
+    std::unique_lock<std::mutex> lock(mutex_);
+    for (;;) {
         if (!pool_.empty()) {
             conn = pool_.front();
             pool_.pop();
+            ++in_use_;
+            lock.unlock();
+            if (validate_connection(conn)) break;
+            lock.lock();
+            --in_use_;
+            cv_.notify_one();
+        }
+        const auto now = Clock::now();
+        if (now >= deadline) throw std::runtime_error("DB pool: acquire timeout");
+        if (!pool_.empty()) continue;
+        if (connecting_ || in_use_ >= pool_size_) {
+            cv_.wait_until(lock, deadline);
+        } else if (now < retry_after_) {
+            cv_.wait_until(lock, std::min(deadline, retry_after_));
         } else {
-            need_create = true;
+            // Reserve the slot before unlocking. Only one handshake at a time.
+            connecting_ = true;
+            ++in_use_;
+            lock.unlock();
+            try {
+                conn = create_connection();
+            } catch (...) {
+                lock.lock();
+                --in_use_;
+                connecting_ = false;
+                retry_after_ = Clock::now() + std::chrono::milliseconds(500);
+                cv_.notify_all();
+                throw;
+            }
+            lock.lock();
+            connecting_ = false;
+            lock.unlock();
+            cv_.notify_one();
+            break;
         }
-        ++in_use_;
     }
 
+    DbConn* handle;
     try {
-        if (need_create || !validate_connection(conn)) {
-            conn = create_connection();
-        }
+        handle = new DbConn(conn);
     } catch (...) {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            --in_use_;
-        }
-        cv_.notify_one();
+        release(conn);
         throw;
     }
-
-    try {
-        return std::shared_ptr<DbConn>(new DbConn(conn), [this](DbConn* dc) {
-            release(dc->get());
-            delete dc;
-        });
-    } catch (...) {
-        mysql_close(conn);
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            --in_use_;
-        }
-        cv_.notify_one();
-        throw;
-    }
+    // shared_ptr also invokes the deleter if allocating its control block fails.
+    return std::shared_ptr<DbConn>(handle, [this](DbConn* dc) {
+        release(dc->get());
+        delete dc;
+    });
 }
 
 void DbPool::release(MYSQL* conn) {

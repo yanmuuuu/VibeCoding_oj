@@ -5,8 +5,7 @@
 #include <mutex>
 #include <condition_variable>
 #include <queue>
-#include <thread>
-#include <atomic>
+#include <chrono>
 #include <stdexcept>
 
 class DbConn {
@@ -37,11 +36,6 @@ public:
 private:
     MYSQL* create_connection();
     bool validate_connection(MYSQL* conn);
-    void keepalive_loop();
-    void keepalive_round();
-    void keepalive_one();
-    void refill_idle();
-
     std::string host_;
     int port_;
     std::string user_;
@@ -52,10 +46,8 @@ private:
     std::condition_variable cv_;
     int pool_size_;
     int in_use_;
-    std::thread keepalive_thread_;
-    std::mutex stop_mutex_;
-    std::condition_variable stop_cv_;
-    std::atomic<bool> stop_;
+    bool connecting_ = false;
+    std::chrono::steady_clock::time_point retry_after_{};
 };
 
 extern DbPool* g_db;

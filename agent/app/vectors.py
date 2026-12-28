@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import asyncio
 
 log = logging.getLogger("miooj.agent")
 COLLECTION = "question_methods"
@@ -25,7 +26,7 @@ class MilvusVectors:
         if self._client is None:
             from pymilvus import MilvusClient
 
-            self._client = MilvusClient(uri=self.uri)
+            self._client = MilvusClient(uri=self.uri, timeout=5)
         return self._client
 
     def ensure_collection(self) -> None:
@@ -51,7 +52,7 @@ class MilvusVectors:
 
     async def ping(self) -> bool:
         try:
-            self._api().list_collections()
+            await asyncio.to_thread(self._api().list_collections, timeout=3)
             return True
         except Exception:
             return False
@@ -64,7 +65,8 @@ class MilvusVectors:
         embedding: list[float],
         method_text: str,
     ) -> None:
-        self._api().upsert(
+        await asyncio.to_thread(
+            self._api().upsert, timeout=10,
             collection_name=COLLECTION,
             data=[
                 {
@@ -78,7 +80,7 @@ class MilvusVectors:
         )
 
     async def delete(self, question_id: int) -> None:
-        self._api().delete(collection_name=COLLECTION, ids=[int(question_id)])
+        await asyncio.to_thread(self._api().delete, timeout=10, collection_name=COLLECTION, ids=[int(question_id)])
 
     async def search(
         self,
@@ -88,7 +90,8 @@ class MilvusVectors:
         exclude_ids: set[int],
     ) -> list[int]:
         expr = milvus_filter(difficulty, exclude_ids)
-        result = self._api().search(
+        result = await asyncio.to_thread(
+            self._api().search, timeout=5,
             collection_name=COLLECTION,
             data=[list(embedding)],
             limit=limit,

@@ -62,7 +62,7 @@
   ▼
 Nginx（只反代公开路径）
   ├─ /api/* 、页面 ──────────────► vibeoj (C++) ──► MySQL
-  └─ /api/agent/health|chat|prefs ► agent (127.0.0.1)
+  └─ /api/agent/health|chat|prefs|conversations ► agent (127.0.0.1)
                                       │ 只读视图          │ 读写
                                       ▼                   ▼
                                     MySQL            PostgreSQL
@@ -226,15 +226,17 @@ LangGraph 固定为下面几步，不给模型自由增加工具。当前用户�
 
 1. **鉴权。** 读取 Cookie 中的 `token`，查 `agent_session_auth`。没有这条会话，或 `is_banned != 0`，返回 401。OJ 的 `sessions` 没有过期列，服务端也不按 24 小时作废 token；`Max-Age=86400` 只让浏览器停止发送 Cookie。这一点与 `vibeoj` 的鉴权一致。
 2. **会话。** `conversation_id` 为空则新建。有值时必须属于当前用户，否则 404。不存在和不属于本人都返回 404。
-3. **识别意图。**
+3. **识别意图。** 默认读取当前会话最近 8 轮。分类只传历史问题和意图标签，生成回答时使用脱敏的模型历史。下面两类查询由服务端直接处理，查询结果不进入后续模型上下文。
+   - `progress`：例如“我的刷题进度”。以登录用户的 ID 查询提交视图，联接当前公开题，分别按题目去重统计提交过、通过和未通过的题数。
+   - `preferences`：例如“我的偏好”。从 PostgreSQL 读取本人的默认难度、练习方向和跳过已通过题的设置。
    - `recommend`：找一批题。
    - `explain`：讲解或询问已经点名的一道题。
    - `chitchat`：与题库无关。直接说明能力范围，不检索。
-4. **解析对象和约束。** 在召回之前完成。
+4. **解析对象和约束。** 在召回之前完成。“换一批”沿用近期推荐的主题和筛选条件，排除该组已展示的题，新指定条件优先。入门按简单难度处理。
    - `第 N 题`、`#N`、单独一个数字：按 `display_index` 查找可见题。这与题目列表的编号搜索一致。
    - `#/problems/N`：N 是 `questions.id`。
    - `第二道`、`第 2 个`：取本会话上一轮推荐返回的有序列表，1 起计，换成那个 `question_id`。没有上一轮列表就不再检索，请用户给出展示题号。
-   - 讲解且本轮没有新对象：沿用本会话上一轮已经锁定的那一个 `question_id`。
+   - 讲解且本轮没有新对象：沿用本会话最近一次讲解锁定的 `question_id`。查询进度、偏好和闲聊不改变焦点，新推荐会清除焦点。单题讲解以服务端核验的题目为准，即使模型漏报题号也能继续追问。
    - 讲解解析出多道题：不讲解，请用户指定其中一道。
    - 难度、是否跳过已 AC：问句里的明确要求优先；否则用请求里真正带上的字段；字段省略时用 `user_agent_prefs`；再没有则难度不限、不跳过已 AC。模型不猜测用户是谁。
 5. **召回。** 这一步只求覆盖，不决定最终顺序。过滤在取 top-k 之前生效。
@@ -296,6 +298,8 @@ LangGraph 固定为下面几步，不给模型自由增加工具。当前用户�
 | `POST` | `/api/agent/chat` | 登录 | 一轮问答。成功时响应为 SSE |
 | `GET` | `/api/agent/prefs` | 登录 | 读取当前用户偏好。没有行则返回空难度、`skip_solved: false`、空的 `focus_topics` |
 | `DELETE` | `/api/agent/prefs` | 登录 | 清空当前用户偏好 |
+| `GET` | `/api/agent/conversations?q=` | 登录 | 当前用户最近 50 条有过消息的会话。`q` 按 `content_public` 子串查找，最长 100 字。不返回别人的会话，也不返回 `content_for_model` |
+| `GET` | `/api/agent/conversations/{id}` | 登录 | 打开一条自己的会话。正文用 `content_public`。题目卡片按保存的 `question_id` 重新查库，隐藏或已删的题不出现 |
 | `POST` | `/internal/reindex` | 共享密钥，仅本机 | 入库。正文是 `{ "all": true }` 或 `{ "question_ids": [1, 2] }` |
 | `POST` | `/internal/delete` | 共享密钥，仅本机 | 按 `question_ids` 删除档案和向量 |
 
@@ -366,7 +370,7 @@ data: {"conversation_id":1,"intent":"recommend","reply":"从题库里挑了这�
 }
 ```
 
-前端页面 `#/assistant`：输入框、逐段增长的回复、题目卡片。`meta` 到达后保存 `conversation_id`，同一轮对话原样带回；新对话发送 `null`。`delta` 按 `field` 追加到回复或讲解。`done` 之后才画卡片。卡片文字用 `display_index`，点击用 `href`。流没有结束时不能再次发送。收到 `error` 时保留已经出现的文字，标明本轮没有完成，不画卡片。进入页面时读 `GET /api/agent/prefs` 设置难度和「跳过已 AC」。该勾选默认不勾。用户没有改过控件时，请求里不带这两个字段。
+前端页面 `#/assistant`：输入框、逐段增长的回复、题目卡片，以及可查找的历史会话。`meta` 到达后保存 `conversation_id`，同一轮对话原样带回；新对话发送 `null`，只清空当前画面，不删除已保存的会话。历史里点开一条记录就继续用它的 `conversation_id`。`delta` 按 `field` 追加到回复或讲解。`done` 之后才画卡片。卡片文字用 `display_index`，点击用 `href`。流没有结束时不能再次发送，也不能切换历史。收到 `error` 时保留已经出现的文字，标明本轮没有完成，不画卡片。进入页面时读 `GET /api/agent/prefs` 设置难度和「跳过已 AC」，并读取历史列表。该勾选默认不勾。用户没有改过控件时，请求里不带这两个字段。
 
 ## 9. 安全限制
 
@@ -390,11 +394,11 @@ data: {"conversation_id":1,"intent":"recommend","reply":"从题库里挑了这�
 - MySQL 沿用现有库，并增加第 4.1 节的只读视图和账号。
 - PostgreSQL、Milvus 单机跑在本机。PostgreSQL 启用 `pg_trgm`。
 - Agent 由 systemd 单独管理，只听 `127.0.0.1`。
-- Nginx 只把 `/api/agent/health`、`/api/agent/chat`、`/api/agent/prefs` 反代过去，并转发 Cookie。`/internal/` 没有公开 location。
+- Nginx 只把 `/api/agent/health`、`/api/agent/chat`、`/api/agent/prefs`、`/api/agent/conversations` 反代过去，并转发 Cookie。`/internal/` 没有公开 location。
 - `/api/agent/chat` 关闭代理缓冲，`proxy_read_timeout` 大于对话、嵌入、重排三次超时之和。Agent 对该响应加上 `X-Accel-Buffering: no` 和 `Cache-Control: no-cache`，避免正文被攒到结束才到达浏览器。
 - 配置放在 `agent/.env.example`（只含键名）和本机不入库的 env。
 
-Milvus 用单机部署，不搭集群。更新 OJ 时不要求同时重建向量。摘要缺失或 `milvus_synced = false` 的题不参与召回，由重建命令补齐。回答前的可见性复核仍然生效。
+Milvus 用单机部署，不搭集群。更新 OJ 时不要求同时重建向量。没有方法摘要的题不参与自动召回。向量未同步时仍可由 PostgreSQL 关键词检索，向量结果仅采用已同步的档案。没有有效关键词时按筛选条件查询题库。嵌入或向量查询失败时保留数据库结果，重排失败时保留召回顺序。方法摘要按候选 ID 批量查询，不读解法字段。回答前的可见性复核仍然生效。
 
 ## 11. 验收
 
@@ -410,7 +414,7 @@ Milvus 用单机部署，不搭集群。更新 OJ 时不要求同时重建向量
 - 模型返回的数字若只是展示题号、且不等于候选 `question_id`，该数字被丢掉。编造的 id 也被丢掉。
 - 推荐响应、推荐提示词、checkpoint，以及后续轮次的 `content_for_model` 中，没有完整解法摘要、标程、测试点和上一轮讲解步骤。
 - 点名可见题并要求讲解时，回答包含做法步骤，并标明不是标程。回答里带 `#include` 或 `main` 的代码围栏不会原样返回。
-- 未登录的 chat、prefs 返回 401。别人的 `conversation_id` 返回 404。
+- 未登录的 chat、prefs、conversations 返回 401。别人的 `conversation_id` 返回 404。新对话后，原来的会话仍能在历史里按原文找到。打开历史只含 `content_public` 和当时仍可见的题目卡片。
 - 题面七项未变化时，重复入库不调用摘要模型；`milvus_synced = false` 时同一次入库会补写向量。
 - 只修改 `display_index` 后，档案和 Milvus 中的展示题号更新，且不调用摘要模型。
 - 管理员删除、批量删除、批量隐藏之后，这些 `question_id` 在 PostgreSQL 和 Milvus 中都不存在。全量重建也会清掉「MySQL 仍在但已隐藏」的档案和向量。
@@ -424,3 +428,9 @@ Milvus 用单机部署，不搭集群。更新 OJ 时不要求同时重建向量
 3. 对话用 `deepseek-flash`，嵌入用 `text-embedding-v4`（请求显式传 1024 维，Milvus 用 COSINE），重排用 `qwen3.7-text-rerank`。
 4. 题目创建、编辑、批量显示/隐藏/删除，以及录题审核通过后，由 C++ 调本机内部接口。失败时题目保存仍然有效，管理员可手动重建。隐藏和删除按第 6 节同步去掉档案与向量。
 5. 问答使用 SSE 流式输出。一个 Agent 进程异步处理，同时进行最多 20 路；同一会话同时只跑一轮。
+
+### 运行配置与故障排查
+
+MySQL 只读池最多使用 `min(DB_WORKERS, MAX_INFLIGHT, 6)` 个连接，空闲连接在借出时检查，失效时丢弃。建连、读写、等候槽位的超时分别为 3、5、4 秒。Milvus 调用在线程中执行，避免阻塞其他聊天流。
+
+配置 `EMBEDDING_BASE_URL`、`EMBEDDING_API_KEY`、`RERANK_URL`、`RERANK_API_KEY` 后分别验证嵌入长度、Milvus 命中以及重排分数。当前嵌入模型为 `text-embedding-v4`，1024 维。只轮换同一模型的密钥无需重建；更换模型后即使维数相同也需重新生成所有题目的向量。切勿将密钥写入日志或提交到仓库。

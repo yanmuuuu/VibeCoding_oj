@@ -18,10 +18,10 @@ $(TARGET): $(SERVER_OBJ)
 	$(CXX) $(CXXFLAGS) -o $@ $^ $(LDFLAGS)
 
 server/%.o: server/%.cpp
-	$(CXX) $(CXXFLAGS) -c -o $@ $<
+	$(CXX) $(CXXFLAGS) -MMD -MP -c -o $@ $<
 
 clean:
-	rm -f $(SERVER_OBJ) $(TARGET)
+	rm -f $(SERVER_OBJ) $(SERVER_OBJ:.o=.d) $(TARGET)
 
 run: $(TARGET)
 	mkdir -p /tmp/oj logs
@@ -36,3 +36,5 @@ run-local: $(TARGET)
 		exit 1; \
 	fi
 	VIBEOJ_ENV=local bash deploy/start.sh
+
+-include $(SERVER_OBJ:.o=.d)

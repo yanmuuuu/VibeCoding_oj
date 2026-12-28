@@ -89,6 +89,8 @@ class MemoryRepo:
         self.pending: set[int] = set()
         self.conversations: dict[int, int] = {}
         self.messages: dict[int, list[dict]] = {}
+        self.activity: dict[int, int] = {}
+        self._clock = 0
         self.prefs: dict[int, Prefs] = {}
         self.checkpoints: dict[int, dict] = {}
         self.audit: list[dict] = []
@@ -129,6 +131,14 @@ class MemoryRepo:
 
     async def ac_ids(self, user_id: int) -> set[int]:
         return {question_id for owner, question_id, status in self.submissions if owner == user_id and status == "AC"}
+
+    async def methods(self, ids):
+        return {qid: await self.get_method(qid) for qid in ids if qid in self.profiles}
+
+    async def progress(self, user_id):
+        visible = {qid for qid, question in self.questions.items() if question.is_visible == 1}
+        tried = {qid for owner, qid, _ in self.submissions if owner == user_id}
+        return len(visible & tried), len(visible & await self.ac_ids(user_id))
 
     async def get_profile(self, question_id: int) -> Profile | None:
         return self.profiles.get(question_id)
@@ -196,18 +206,16 @@ class MemoryRepo:
                 "limit": limit,
             }
         )
-        if not terms:
-            return []
         matched = []
         for profile in self.profiles.values():
-            if not profile.milvus_synced or not profile.method_summary.strip():
+            if not profile.method_summary.strip():
                 continue
             if difficulty and profile.difficulty != difficulty:
                 continue
             if profile.question_id in exclude_ids:
                 continue
             blob = f"{profile.title} {profile.keywords} {profile.method_summary}"
-            if not any(term.lower() in blob.lower() for term in terms):
+            if terms and not any(term.lower() in blob.lower() for term in terms):
                 continue
             score = difflib.SequenceMatcher(None, blob, query_text).ratio()
             matched.append((score, profile.question_id))
@@ -223,15 +231,68 @@ class MemoryRepo:
     async def list_pending(self) -> list[int]:
         return list(self.pending)
 
+    def _touch(self, conversation_id: int) -> None:
+        self._clock += 1
+        self.activity[conversation_id] = self._clock
+
     async def create_conversation(self, user_id: int) -> int:
         conv_id = self._next_conv
         self._next_conv += 1
         self.conversations[conv_id] = user_id
         self.messages[conv_id] = []
+        self._touch(conv_id)
         return conv_id
 
     async def owns_conversation(self, conversation_id: int, user_id: int) -> bool:
         return self.conversations.get(conversation_id) == user_id
+
+    async def list_conversations(self, user_id: int, query: str, limit: int):
+        needle = (query or "").strip().lower()
+        found = []
+        for conv_id, owner in self.conversations.items():
+            if owner != user_id:
+                continue
+            messages = self.messages.get(conv_id) or []
+            if not any(message.get("role") == "user" for message in messages):
+                continue
+            if needle and not any(needle in (message.get("content_public") or "").lower() for message in messages):
+                continue
+            title = ""
+            for message in messages:
+                if message.get("role") == "user" and (message.get("content_public") or "").strip():
+                    title = message.get("content_public") or ""
+                    break
+            found.append(
+                {
+                    "id": conv_id,
+                    "title": title,
+                    "updated_at": "",
+                    "activity": self.activity.get(conv_id, 0),
+                }
+            )
+        found.sort(key=lambda item: (-item["activity"], -item["id"]))
+        return [
+            {"id": item["id"], "title": item["title"], "updated_at": item["updated_at"]}
+            for item in found[:limit]
+        ]
+
+    async def conversation_turns(self, conversation_id: int, user_id: int):
+        if self.conversations.get(conversation_id) != user_id:
+            return None
+        turns = []
+        pending = None
+        for message in self.messages.get(conversation_id, []):
+            if message.get("role") == "user":
+                pending = message.get("content_public") or ""
+            elif message.get("role") == "assistant" and pending is not None:
+                ids = []
+                for item in message.get("question_ids") or []:
+                    if isinstance(item, bool) or not isinstance(item, int):
+                        continue
+                    ids.append(item)
+                turns.append({"user": pending, "reply": message.get("content_public") or "", "question_ids": ids})
+                pending = None
+        return turns
 
     async def get_prefs(self, user_id: int) -> Prefs:
         prefs = self.prefs.get(user_id)
@@ -255,7 +316,11 @@ class MemoryRepo:
             if message["role"] == "user":
                 pending = message["content_for_model"]
             elif message["role"] == "assistant" and pending is not None:
-                rounds.append(Round(pending, message["content_for_model"]))
+                rounds.append(Round(
+                    pending, message["content_for_model"], message.get("intent") or "",
+                    message.get("difficulty") or "", bool(message.get("skip_solved")),
+                    tuple(message.get("question_ids") or []),
+                ))
                 pending = None
         return rounds[-limit:]
 
@@ -267,7 +332,7 @@ class MemoryRepo:
 
     async def last_locked_id(self, conversation_id: int) -> int | None:
         for message in reversed(self.messages.get(conversation_id, [])):
-            if message["role"] == "assistant":
+            if message["role"] == "assistant" and message.get("intent") in {"explain", "recommend"}:
                 return message.get("locked_question_id")
         return None
 
@@ -323,4 +388,5 @@ class MemoryRepo:
         }
         if prefs is not None:
             self.prefs[user_id] = prefs
+        self._touch(conversation_id)
         self.audit.append({"conversation_id": conversation_id, "content_for_model": content_for_model})

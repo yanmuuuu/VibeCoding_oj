@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
+from queue import LifoQueue
 from functools import partial
 from pathlib import Path
 
@@ -13,20 +15,19 @@ sample_input, sample_output, difficulty, time_limit, memory_limit, is_visible, u
 
 
 def keyword_sql(term_count: int) -> str:
-    likes = " OR ".join(["blob ILIKE %s"] * term_count)
+    likes = " OR ".join(["blob ILIKE %s"] * term_count) or "TRUE"
     return f"""
         SELECT question_id
         FROM (
-            SELECT question_id,
+            SELECT question_id, milvus_synced,
                    (title || ' ' || keywords || ' ' || method_summary) AS blob
             FROM question_profiles
-            WHERE milvus_synced = TRUE
-              AND method_summary <> ''
+            WHERE method_summary <> ''
               AND (%s = FALSE OR difficulty = %s)
               AND NOT (question_id = ANY(%s))
         ) AS candidates
         WHERE {likes}
-        ORDER BY similarity(blob, %s) DESC
+        ORDER BY similarity(blob, %s) DESC, milvus_synced DESC, question_id
         LIMIT %s
     """
 
@@ -34,6 +35,22 @@ def keyword_sql(term_count: int) -> str:
 def _like(term: str) -> str:
     cleaned = term.replace("%", "").replace("_", "")
     return f"%{cleaned}%"
+
+
+def like_contains(term: str) -> str:
+    cleaned = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{cleaned}%"
+
+
+def _public_ids(raw) -> list[int]:
+    if not isinstance(raw, list):
+        return []
+    ids = []
+    for item in raw:
+        if isinstance(item, bool) or not isinstance(item, int):
+            continue
+        ids.append(item)
+    return ids
 
 
 def _stamp(value) -> str:
@@ -67,6 +84,37 @@ class MysqlStore:
         self.settings = settings
         self.executor = executor
 
+        # Slots include in-flight handshakes. None is a lazy connection.
+        size = max(1, min(settings.db_workers, 6))
+        self._slots = LifoQueue(size)
+        for _ in range(size):
+            self._slots.put(None)
+
+    @contextmanager
+    def _borrow(self):
+        conn = self._slots.get(timeout=4)
+        try:
+            if conn is not None:
+                try:
+                    conn.ping(reconnect=False)
+                except Exception:
+                    self._close(conn)
+                    conn = None
+            if conn is None:
+                conn = self._connect()
+            yield conn
+        except BaseException:
+            self._close(conn)
+            conn = None
+            raise
+        finally:
+            self._slots.put_nowait(conn)
+
+    @staticmethod
+    def _close(conn):
+        if conn is not None and conn.open:
+            conn.close()
+
     def _connect(self):
         import pymysql
 
@@ -77,6 +125,7 @@ class MysqlStore:
             password=self.settings.mysql_password,
             database=self.settings.mysql_database,
             charset="utf8mb4",
+            connect_timeout=3, read_timeout=5, write_timeout=5,
             autocommit=True,
             cursorclass=pymysql.cursors.Cursor,
         )
@@ -86,13 +135,10 @@ class MysqlStore:
         return await loop.run_in_executor(self.executor, partial(fn, *args))
 
     def _ping(self) -> bool:
-        conn = self._connect()
-        try:
+        with self._borrow() as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT 1 FROM agent_question_public LIMIT 0")
             return True
-        finally:
-            conn.close()
 
     async def ping(self) -> bool:
         try:
@@ -101,8 +147,7 @@ class MysqlStore:
             return False
 
     def _session(self, token: str):
-        conn = self._connect()
-        try:
+        with self._borrow() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT user_id, username, is_banned FROM agent_session_auth WHERE token=%s",
@@ -112,30 +157,22 @@ class MysqlStore:
             if not row:
                 return None
             return SessionUser(int(row[0]), row[1] or "", int(row[2] or 0))
-        finally:
-            conn.close()
 
     async def session(self, token: str):
         return await self._call(self._session, token)
 
     def _one(self, sql: str, params: tuple):
-        conn = self._connect()
-        try:
+        with self._borrow() as conn:
             with conn.cursor() as cur:
                 cur.execute(sql, params)
                 row = cur.fetchone()
             return _question(row) if row else None
-        finally:
-            conn.close()
 
     def _many(self, sql: str, params: tuple):
-        conn = self._connect()
-        try:
+        with self._borrow() as conn:
             with conn.cursor() as cur:
                 cur.execute(sql, params)
                 return [_question(row) for row in cur.fetchall()]
-        finally:
-            conn.close()
 
     async def get_question(self, question_id: int):
         return await self._call(
@@ -169,19 +206,30 @@ class MysqlStore:
         return await self._call(self._many, f"SELECT {_QUESTION_COLUMNS} FROM agent_question_public", ())
 
     def _ac(self, user_id: int):
-        conn = self._connect()
-        try:
+        with self._borrow() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT question_id FROM agent_submission_status WHERE user_id=%s AND status='AC'",
                     (user_id,),
                 )
                 return {int(row[0]) for row in cur.fetchall()}
-        finally:
-            conn.close()
 
     async def ac_ids(self, user_id: int):
         return await self._call(self._ac, user_id)
+
+
+    async def progress(self, user_id: int):
+        def run():
+            with self._borrow() as conn, conn.cursor() as cur:
+                cur.execute("""
+                    SELECT COUNT(DISTINCT s.question_id),
+                           COUNT(DISTINCT CASE WHEN s.status='AC' THEN s.question_id END)
+                    FROM agent_submission_status s
+                    JOIN agent_question_public q ON q.id=s.question_id
+                    WHERE s.user_id=%s AND q.is_visible=1
+                """, (user_id,))
+                return tuple(map(int, cur.fetchone()))
+        return await self._call(run)
 
 
 class PgStore:
@@ -245,19 +293,22 @@ class PgStore:
     async def get_profile(self, question_id: int):
         return await self._call(self._get_profile, question_id)
 
+    async def methods(self, ids):
+        if not ids:
+            return {}
+
+        def run():
+            with self._connect() as conn:
+                rows = conn.execute("""
+                    SELECT question_id, display_index, title, difficulty,
+                           method_summary, keywords, milvus_synced
+                    FROM question_profiles WHERE question_id = ANY(%s)
+                """, (list(ids),)).fetchall()
+            return {row[0]: MethodView(*row) for row in rows}
+        return await self._call(run)
+
     async def get_method(self, question_id: int):
-        profile = await self.get_profile(question_id)
-        if profile is None:
-            return None
-        return MethodView(
-            question_id=profile.question_id,
-            display_index=profile.display_index,
-            title=profile.title,
-            difficulty=profile.difficulty,
-            method_summary=profile.method_summary,
-            keywords=profile.keywords,
-            milvus_synced=profile.milvus_synced,
-        )
+        return (await self.methods([question_id])).get(question_id)
 
     def _get_solution(self, question_id: int) -> str:
         with self._connect() as conn:
@@ -360,8 +411,6 @@ class PgStore:
         return [int(row[0]) for row in rows]
 
     async def keyword_search(self, terms, query_text, difficulty, exclude_ids, limit):
-        if not terms:
-            return []
         return await self._call(self._keyword, list(terms), query_text, difficulty, set(exclude_ids), limit)
 
     def _pending_add(self, question_id: int) -> None:
@@ -417,6 +466,89 @@ class PgStore:
     async def owns_conversation(self, conversation_id: int, user_id: int) -> bool:
         return await self._call(self._owns, conversation_id, user_id)
 
+    def _list_conversations(self, user_id: int, query: str, limit: int):
+        needle = (query or "").strip()
+        sql = """
+            SELECT c.id,
+                   COALESCE(
+                       (SELECT m.content_public
+                        FROM agent_messages m
+                        WHERE m.conversation_id = c.id AND m.role = 'user'
+                        ORDER BY m.id ASC
+                        LIMIT 1),
+                       ''
+                   ) AS title,
+                   COALESCE(
+                       (SELECT MAX(m.created_at)
+                        FROM agent_messages m
+                        WHERE m.conversation_id = c.id),
+                       c.created_at
+                   ) AS updated_at
+            FROM agent_conversations c
+            WHERE c.user_id = %s
+              AND EXISTS (
+                  SELECT 1 FROM agent_messages m
+                  WHERE m.conversation_id = c.id AND m.role = 'user'
+              )
+        """
+        params: list = [user_id]
+        if needle:
+            sql += """
+              AND EXISTS (
+                  SELECT 1 FROM agent_messages m
+                  WHERE m.conversation_id = c.id
+                    AND m.content_public ILIKE %s ESCAPE '\\'
+              )
+            """
+            params.append(like_contains(needle))
+        sql += " ORDER BY updated_at DESC, c.id DESC LIMIT %s"
+        params.append(int(limit))
+        with self._connect() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        return [
+            {"id": int(row[0]), "title": row[1] or "", "updated_at": _stamp(row[2])}
+            for row in rows
+        ]
+
+    async def list_conversations(self, user_id: int, query: str, limit: int):
+        return await self._call(self._list_conversations, user_id, query, limit)
+
+    def _turns(self, conversation_id: int, user_id: int):
+        with self._connect() as conn:
+            owned = conn.execute(
+                "SELECT 1 FROM agent_conversations WHERE id=%s AND user_id=%s",
+                (conversation_id, user_id),
+            ).fetchone()
+            if not owned:
+                return None
+            rows = conn.execute(
+                """
+                SELECT role, content_public, question_ids
+                FROM agent_messages
+                WHERE conversation_id=%s
+                ORDER BY id ASC
+                """,
+                (conversation_id,),
+            ).fetchall()
+        turns = []
+        pending = None
+        for role, content, question_ids in rows:
+            if role == "user":
+                pending = content or ""
+            elif role == "assistant" and pending is not None:
+                turns.append(
+                    {
+                        "user": pending,
+                        "reply": content or "",
+                        "question_ids": _public_ids(question_ids),
+                    }
+                )
+                pending = None
+        return turns
+
+    async def conversation_turns(self, conversation_id: int, user_id: int):
+        return await self._call(self._turns, conversation_id, user_id)
+
     def _prefs(self, user_id: int) -> Prefs:
         with self._connect() as conn:
             row = conn.execute(
@@ -444,9 +576,9 @@ class PgStore:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT role, content_for_model
+                SELECT role, content_for_model, intent, difficulty, skip_solved, question_ids
                 FROM (
-                    SELECT id, role, content_for_model
+                    SELECT id, role, content_for_model, intent, difficulty, skip_solved, question_ids
                     FROM agent_messages
                     WHERE conversation_id=%s
                     ORDER BY id DESC
@@ -458,11 +590,11 @@ class PgStore:
             ).fetchall()
         rounds = []
         pending = None
-        for role, content in rows:
+        for role, content, intent, diff, skip, ids in rows:
             if role == "user":
                 pending = content or ""
             elif role == "assistant" and pending is not None:
-                rounds.append(Round(pending, content or ""))
+                rounds.append(Round(pending, content or "", intent or "", diff or "", bool(skip), tuple(_public_ids(ids))))
                 pending = None
         return rounds[-limit:]
 
@@ -491,7 +623,7 @@ class PgStore:
             row = conn.execute(
                 """
                 SELECT locked_question_id FROM agent_messages
-                WHERE conversation_id=%s AND role='assistant'
+                WHERE conversation_id=%s AND role='assistant' AND intent IN ('explain','recommend')
                 ORDER BY id DESC LIMIT 1
                 """,
                 (conversation_id,),
@@ -609,6 +741,12 @@ class CompositeRepo:
     async def ac_ids(self, user_id: int):
         return await self.mysql.ac_ids(user_id)
 
+    async def methods(self, ids):
+        return await self.pg.methods(ids)
+
+    async def progress(self, user_id):
+        return await self.mysql.progress(user_id)
+
     async def get_profile(self, question_id: int):
         return await self.pg.get_profile(question_id)
 
@@ -650,6 +788,12 @@ class CompositeRepo:
 
     async def owns_conversation(self, conversation_id: int, user_id: int):
         return await self.pg.owns_conversation(conversation_id, user_id)
+
+    async def list_conversations(self, user_id: int, query: str, limit: int):
+        return await self.pg.list_conversations(user_id, query, limit)
+
+    async def conversation_turns(self, conversation_id: int, user_id: int):
+        return await self.pg.conversation_turns(conversation_id, user_id)
 
     async def get_prefs(self, user_id: int):
         return await self.pg.get_prefs(user_id)

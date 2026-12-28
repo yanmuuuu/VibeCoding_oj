@@ -24,6 +24,7 @@ STOP_PHRASES = (
     "跳过我做过的",
     "还没做过",
     "我做过的",
+    "找几道",
     "推荐几道",
     "推荐一些",
     "来几道",
@@ -236,7 +237,7 @@ def parse_message(message: str) -> ParsedMessage:
     elif "难度不限" in original or "不限难度" in original:
         parsed.difficulty_mode = "unlimited"
     else:
-        found = re.findall(r"简单|中等|困难", original)
+        found = re.findall(r"简单|中等|困难", original.replace("入门", "简单"))
         if found:
             parsed.difficulty_mode = "set"
             parsed.difficulty = found[-1]

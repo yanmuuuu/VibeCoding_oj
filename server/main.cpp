@@ -149,6 +149,23 @@ int main() {
     register_message_routes(svr);
     register_proposal_routes(svr);
 
+    // Older reverse proxies only route chat, health and prefs to the agent.
+    svr.Get(R"(/api/agent/conversations(/[0-9]+)?)",
+            [](const httplib::Request& req, httplib::Response& res) {
+        httplib::Client agent(g_config.agent_url.c_str());
+        agent.set_connection_timeout(1, 0);
+        agent.set_read_timeout(5, 0);
+        httplib::Headers headers{{"Cookie", req.get_header_value("Cookie")}};
+        std::string path = req.path;
+        auto query = req.target.find('?');
+        if (query != std::string::npos) path += req.target.substr(query);
+        auto reply = agent.Get(path.c_str(), headers);
+        res.status = reply ? reply->status : 503;
+        res.set_header("Cache-Control", "no-store");
+        res.set_content(reply ? reply->body : R"({"error":"Agent unavailable"})",
+                        "application/json");
+    });
+
     serve_spa(svr);
 
     g_svr = &svr;

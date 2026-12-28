@@ -35,6 +35,34 @@ def _prefs_body(prefs) -> dict:
     }
 
 
+def _clip_title(text: str) -> str:
+    line = " ".join((text or "").split())
+    if not line:
+        return "未命名对话"
+    if len(line) > 48:
+        return line[:48] + "…"
+    return line
+
+
+def _problem_cards(rows, question_ids) -> list[dict]:
+    problems = []
+    for question_id in question_ids:
+        question = rows.get(question_id)
+        if question is None or question.is_visible != 1:
+            continue
+        problems.append(
+            {
+                "id": question.id,
+                "display_index": question.display_index,
+                "title": question.title,
+                "difficulty": question.difficulty,
+                "reason": "",
+                "href": f"#/problems/{question.id}",
+            }
+        )
+    return problems
+
+
 def create_app(settings, repo, vectors, engine, indexer, limiter: Limiter, rate: RateLimiter) -> FastAPI:
     app = FastAPI()
     app.state.tasks = set()
@@ -85,6 +113,54 @@ def create_app(settings, repo, vectors, engine, indexer, limiter: Limiter, rate:
         if user is None:
             return JSONResponse(status_code=401, content={"message": "未登录"})
         return _prefs_body(await repo.delete_prefs(user.user_id))
+
+    @app.get("/api/agent/conversations")
+    async def list_conversations(request: Request, q: str = ""):
+        user = await current_user(request)
+        if user is None:
+            return JSONResponse(status_code=401, content={"message": "未登录"})
+        if len(q) > 100:
+            return JSONResponse(status_code=400, content={"message": "请求不正确"})
+        rows = await repo.list_conversations(user.user_id, q, 50)
+        return {
+            "conversations": [
+                {
+                    "id": int(item["id"]),
+                    "title": _clip_title(item.get("title") or ""),
+                    "updated_at": item.get("updated_at") or "",
+                }
+                for item in rows
+            ]
+        }
+
+    @app.get("/api/agent/conversations/{conversation_id}")
+    async def read_conversation(request: Request, conversation_id: int):
+        user = await current_user(request)
+        if user is None:
+            return JSONResponse(status_code=401, content={"message": "未登录"})
+        turns = await repo.conversation_turns(conversation_id, user.user_id)
+        if turns is None:
+            return JSONResponse(status_code=404, content={"message": "对话不存在"})
+        question_ids = []
+        seen = set()
+        for turn in turns:
+            for question_id in turn.get("question_ids") or []:
+                if question_id in seen:
+                    continue
+                seen.add(question_id)
+                question_ids.append(question_id)
+        rows = await repo.questions_by_ids(question_ids)
+        return {
+            "id": conversation_id,
+            "turns": [
+                {
+                    "user": turn.get("user") or "",
+                    "reply": turn.get("reply") or "",
+                    "problems": _problem_cards(rows, turn.get("question_ids") or []),
+                }
+                for turn in turns
+            ],
+        }
 
     @app.post("/api/agent/chat")
     async def chat(request: Request):

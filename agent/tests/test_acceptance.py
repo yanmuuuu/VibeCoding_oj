@@ -19,7 +19,7 @@ from app.limiter import Limiter, RateLimiter
 from app.memory import MemoryRepo, MemoryVectors
 from app.parsing import keyword_terms, parse_message
 from app.streaming import FenceFilter, ProtocolParser
-from app.stores import keyword_sql
+from app.stores import keyword_sql, like_contains
 from app.types import Prefs, Profile, PublicQuestion, SessionUser
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -244,9 +244,11 @@ def test_parse_references_and_prefs():
     assert keyword_terms("推荐几道题", ["二叉树"]) == ["二叉树"]
 
 
-def test_stream_filters_split_chunks():
+@pytest.mark.parametrize("separator", [" ", "\n", "\r\n"])
+def test_stream_filters_split_chunks(separator):
     parser = ProtocolParser()
     raw = '@@IDS {"question_ids":[12],"reasons":{"12":"BFS 层序遍历"}}\n\n你好'
+    raw = raw.replace("@@IDS ", "@@IDS" + separator)
     pieces = []
     for char in raw:
         pieces.extend(parser.feed(char))
@@ -271,6 +273,10 @@ def test_stream_filters_split_chunks():
     assert "print(1)" in kept
 
 
+def test_history_search_escapes_like_wildcards():
+    assert like_contains("100%_a\\b") == "%100\\%\\_a\\\\b%"
+
+
 def test_keyword_sql_excludes_before_limit():
     sql = keyword_sql(2)
     assert sql.rfind("LIMIT") > sql.rfind("ANY")
@@ -286,6 +292,7 @@ def test_nginx_does_not_publish_internal():
         assert "location = /api/agent/health" in text
         assert "location = /api/agent/chat" in text
         assert "location = /api/agent/prefs" in text
+        assert "location /api/agent/conversations" in text
         assert "proxy_buffering off" in text
         assert "/internal" not in text
         timeout = int(re.search(r"proxy_read_timeout\s+(\d+)s", text).group(1))
@@ -815,8 +822,147 @@ async def test_http_auth_prefs_sse_and_internal():
 
 
 @pytest.mark.asyncio
+async def test_conversation_history_stays_searchable():
+    cfg, repo, vectors, chat, _, _, _, _, app = bundle(rate_limit_per_minute=100)
+    add_ready(repo, vectors, question(12, 11, "层序"), "题型：二叉树。可用方法：BFS 层序遍历。", "二叉树 BFS")
+    transport = ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://agent") as client:
+        denied = await client.get("/api/agent/conversations")
+        assert denied.status_code == 401
+        blank = await repo.create_conversation(1)
+
+        async def ask(text):
+            async with client.stream(
+                "POST",
+                "/api/agent/chat",
+                json={"conversation_id": None, "message": text},
+                cookies={"token": "alpha"},
+            ) as response:
+                assert response.status_code == 200
+                body = ""
+                async for line in response.aiter_lines():
+                    body += line + "\n"
+            assert "event: done" in body
+
+        await ask("推荐几道二叉树的题")
+        await ask("推荐动态规划")
+        listed = await client.get("/api/agent/conversations", cookies={"token": "alpha"})
+        assert listed.status_code == 200
+        items = listed.json()["conversations"]
+        assert [item["title"] for item in items] == ["推荐动态规划", "推荐几道二叉树的题"]
+        assert blank not in [item["id"] for item in items]
+        assert all(item["id"] != blank for item in items)
+        found = await client.get("/api/agent/conversations", params={"q": "二叉树"}, cookies={"token": "alpha"})
+        assert [item["title"] for item in found.json()["conversations"]] == ["推荐几道二叉树的题"]
+        missed = await client.get("/api/agent/conversations", params={"q": "不存在的句子"}, cookies={"token": "alpha"})
+        assert missed.json()["conversations"] == []
+        long_query = await client.get("/api/agent/conversations", params={"q": "树" * 101}, cookies={"token": "alpha"})
+        assert long_query.status_code == 400
+        boundary = await client.get("/api/agent/conversations", params={"q": "树" * 100}, cookies={"token": "alpha"})
+        assert boundary.status_code == 200
+        other = await client.get("/api/agent/conversations", cookies={"token": "beta"})
+        assert other.json()["conversations"] == []
+        conv_id = found.json()["conversations"][0]["id"]
+        for message in repo.messages[conv_id]:
+            if message["role"] == "assistant":
+                message["content_for_model"] = "MODEL_ONLY_" + SENTINEL
+        detail = await client.get(f"/api/agent/conversations/{conv_id}", cookies={"token": "alpha"})
+        assert detail.status_code == 200
+        payload = detail.json()
+        dumped = json.dumps(payload, ensure_ascii=False)
+        assert payload["turns"][0]["user"] == "推荐几道二叉树的题"
+        assert payload["turns"][0]["problems"][0]["id"] == 12
+        assert payload["turns"][0]["problems"][0]["display_index"] == 11
+        assert payload["turns"][0]["problems"][0]["href"] == "#/problems/12"
+        assert "content_for_model" not in dumped
+        assert "MODEL_ONLY_" not in dumped
+        assert SENTINEL not in dumped
+        assert "question_ids" not in dumped
+        secret = await client.get("/api/agent/conversations", params={"q": "MODEL_ONLY_"}, cookies={"token": "alpha"})
+        assert secret.json()["conversations"] == []
+        repo.questions[12].is_visible = 0
+        hidden_cards = await client.get(f"/api/agent/conversations/{conv_id}", cookies={"token": "alpha"})
+        assert hidden_cards.json()["turns"][0]["reply"]
+        assert hidden_cards.json()["turns"][0]["problems"] == []
+        del repo.questions[12]
+        deleted_cards = await client.get(f"/api/agent/conversations/{conv_id}", cookies={"token": "alpha"})
+        assert deleted_cards.json()["turns"][0]["reply"]
+        assert deleted_cards.json()["turns"][0]["problems"] == []
+        foreign = await client.get(f"/api/agent/conversations/{conv_id}", cookies={"token": "beta"})
+        assert foreign.status_code == 404
+        missing = await client.get("/api/agent/conversations/999999", cookies={"token": "alpha"})
+        assert missing.status_code == 404
+        assert missing.json() == foreign.json()
+
+
+@pytest.mark.asyncio
+async def test_history_list_keeps_latest_fifty_of_current_user():
+    _, repo, _, _, _, _, _, _, app = bundle()
+    transport = ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://agent") as client:
+        for index in range(55):
+            conv = await repo.create_conversation(1)
+            await repo.commit_turn(
+                conversation_id=conv,
+                user_id=1,
+                user_text=f"用户句子{index:02d}",
+                content_public=f"公开{index:02d}",
+                content_for_model=f"模型内部{index:02d}",
+                question_ids=[],
+                display_indexes=[],
+                difficulty="",
+                skip_solved=False,
+                locked_question_id=None,
+                intent="chitchat",
+                candidate_ids=[],
+                filters={},
+                prefs=None,
+            )
+        other = await repo.create_conversation(2)
+        await repo.commit_turn(
+            conversation_id=other,
+            user_id=2,
+            user_text="别人的秘密句子",
+            content_public="别人的秘密句子",
+            content_for_model="别人的模型文本",
+            question_ids=[],
+            display_indexes=[],
+            difficulty="",
+            skip_solved=False,
+            locked_question_id=None,
+            intent="chitchat",
+            candidate_ids=[],
+            filters={},
+            prefs=None,
+        )
+        listed = await client.get("/api/agent/conversations", cookies={"token": "alpha"})
+        titles = [item["title"] for item in listed.json()["conversations"]]
+        assert titles[0] == "用户句子54"
+        assert titles[-1] == "用户句子05"
+        assert len(titles) == 50
+        assert "别人的秘密句子" not in titles
+        matched = await client.get("/api/agent/conversations", params={"q": "用户句子"}, cookies={"token": "alpha"})
+        matched_titles = [item["title"] for item in matched.json()["conversations"]]
+        assert matched_titles == titles
+        old = await client.get("/api/agent/conversations", params={"q": "用户句子00"}, cookies={"token": "alpha"})
+        assert [item["title"] for item in old.json()["conversations"]] == ["用户句子00"]
+        by_public = await client.get("/api/agent/conversations", params={"q": "公开54"}, cookies={"token": "alpha"})
+        assert [item["title"] for item in by_public.json()["conversations"]] == ["用户句子54"]
+        by_model = await client.get("/api/agent/conversations", params={"q": "模型内部"}, cookies={"token": "alpha"})
+        assert by_model.json()["conversations"] == []
+        foreign = await client.get("/api/agent/conversations", params={"q": "别人的秘密句子"}, cookies={"token": "alpha"})
+        assert foreign.json()["conversations"] == []
+        beta = await client.get("/api/agent/conversations", cookies={"token": "beta"})
+        assert [item["title"] for item in beta.json()["conversations"]] == ["别人的秘密句子"]
+        dumped = json.dumps(beta.json(), ensure_ascii=False)
+        assert "别人的模型文本" not in dumped
+        assert "content_for_model" not in dumped
+
+
+@pytest.mark.asyncio
 async def test_concurrency_limits():
     cfg, repo, vectors, chat, _, _, engine, indexer, app = bundle(max_inflight=20, queue_wait_seconds=0.3, rate_limit_per_minute=100)
+    add_ready(repo, vectors, question(1, 1, "整数求和"), "加法", "整数")
     entered = 0
     hold = asyncio.Event()
 
@@ -908,3 +1054,108 @@ def test_langchain_clients_disable_thinking_and_set_dimensions():
             assert scores[1] > scores[0]
 
     asyncio.run(check())
+
+
+@pytest.mark.asyncio
+async def test_follow_up_keeps_filters_and_excludes_shown(world):
+    cfg, repo, vectors, chat, embed, rerank, engine, _, _ = world
+    cfg.rerank_top_n = 1
+    for i in range(1, 4):
+        add_ready(repo, vectors, question(i, i, "二叉树"), "BFS 层序遍历", "二叉树")
+    repo.submissions.append((1, 3, "AC"))
+    conv, first = await run_turn(engine, repo, 1, "推荐二叉树", difficulty_set=True,
+                                 difficulty_value="中等", skip_set=True, skip_value=True)
+    _, second = await run_turn(engine, repo, 1, "换一批", conv)
+    assert {done_of(turn)["problems"][0]["id"] for turn in (first, second)} == {1, 2}
+    assert repo.checkpoints[conv]["filters"] == {"difficulty": "中等", "skip_solved": True}
+    assert "二叉树" in embed.calls[-1] == rerank.queries[-1]
+
+
+@pytest.mark.asyncio
+async def test_focus_survives_smalltalk_and_progress(world):
+    _, repo, vectors, chat, _, _, engine, _, _ = world
+    add_ready(repo, vectors, question(1, 11, "遍历"), "BFS 层序遍历", "二叉树")
+    repo.questions[2] = question(2, 12, "隐藏", visible=0)
+    repo.submissions.extend([(1, 1, "WA"), (1, 1, "AC"), (1, 2, "AC"), (2, 1, "AC")])
+    conv, _ = await run_turn(engine, repo, 1, "讲讲 #11", None)
+    await run_turn(engine, repo, 1, "谢谢", conv)
+    assert any(m["content"] == "讲讲 #11" for m in chat.complete_calls[-1])
+    _, progress = await run_turn(engine, repo, 1, "我的刷题进度", conv)
+    assert "提交过 1 道，通过 1 道" in done_of(progress)["reply"]
+    _, again = await run_turn(engine, repo, 1, "继续讲", conv)
+    assert done_of(again)["problems"][0]["id"] == 1
+    _, other = await run_turn(engine, repo, 2, "我的刷题进度")
+    assert "通过 1 道" in done_of(other)["reply"]
+
+
+@pytest.mark.asyncio
+async def test_keyword_only_when_models_down(world):
+    _, repo, vectors, _, embedder, rerank, engine, _, _ = world
+    add_ready(repo, vectors, question(1, 1, "二叉树"), "BFS 层序遍历", "二叉树")
+
+    async def offline(*args):
+        raise TimeoutError
+
+    embedder.embed = rerank.rerank = offline
+    _, events = await run_turn(engine, repo, 1, "推荐二叉树")
+    assert done_of(events)["problems"][0]["id"] == 1
+
+
+def test_mysql_reuse_and_error_returns_slot():
+    from app.stores import MysqlStore
+
+    class Conn:
+        open = True
+
+        def ping(self, reconnect):
+            if not self.open:
+                raise OSError
+
+        def close(self):
+            self.open = False
+
+    db = MysqlStore(settings(db_workers=1), None)
+    db._connect = Conn
+    with db._borrow() as first:
+        pass
+    with db._borrow() as second:
+        assert first is second
+        second.close()
+    with pytest.raises(ValueError):
+        with db._borrow() as third:
+            assert third is not first
+            raise ValueError
+    with db._borrow() as fourth:
+        assert fourth.open and not third.open
+
+
+@pytest.mark.asyncio
+async def test_catalog_without_vectors_and_missing_model_ids(world):
+    _, repo, vectors, chat, embed, _, engine, _, _ = world
+    add_ready(repo, vectors, question(9, 0, "整数求和", "简单"), "加法", "整数")
+    repo.profiles[9].milvus_synced = False
+
+    async def offline(*args):
+        raise TimeoutError
+
+    async def no_ids(messages):
+        yield '@@IDS {"question_ids":[]}\n\n这道题考查加法。'
+
+    embed.embed = offline
+    conv, first = await run_turn(engine, repo, 1, "推荐几道入门题")
+    assert done_of(first)["problems"][0]["id"] == 9
+    chat.stream_fn = no_ids
+    for query in ("讲讲第一道怎么做", "继续讲"):
+        _, events = await run_turn(engine, repo, 1, query, conv)
+        assert done_of(events)["problems"][0]["id"] == 9
+    assert await repo.last_locked_id(conv) == 9
+
+
+@pytest.mark.asyncio
+async def test_prefs_across_conversations(world):
+    _, repo, _, _, _, _, engine, _, _ = world
+    await run_turn(engine, repo, 1, "我最近在练二叉树，以后都跳过我做过的")
+    _, events = await run_turn(engine, repo, 1, "我的偏好")
+    assert "二叉树" in done_of(events)["reply"]
+    _, events = await run_turn(engine, repo, 2, "我的偏好")
+    assert "二叉树" not in done_of(events)["reply"]

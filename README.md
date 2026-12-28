@@ -11,7 +11,7 @@
 | 层 | 选型 |
 |----|------|
 | 后端 | C++17，单进程 `vibeoj`（[cpp-httplib](https://github.com/yhirose/cpp-httplib) 同时提供 REST API 与静态文件） |
-| 数据库 | MySQL，自研连接池（默认 32 条；借出前 `mysql_ping`，读写超时 5 秒；每 60 秒保活；会话 `wait_timeout` 7 天） |
+| 数据库 | MySQL，C++ 连接池按需扩容，默认上限 12。Agent 独立复用至多 6 个只读连接 |
 | 认证 | Argon2id 密码哈希，随机 token 写入 `sessions`，Cookie 维持登录态 |
 | 判题 | `/usr/bin/g++ -O2 -std=c++17` 编译，线程池调度；每题 `fork` 子进程，`setrlimit` 限制 CPU / 内存 / 输出 |
 | 模板 | ctemplate 渲染初始 HTML 骨架 |
@@ -34,6 +34,7 @@
 - **后台：** 统计、题目向导（基本信息 → 标程 → 测试用例）、标程一键生成期望输出、用户封禁与重置密码、公告与讨论管理
 - **题目助手：** 登录后打开 `#/assistant`，用自然语言从已公开题库里找题，或讲解某一道题的做法。推荐不返回完整解法；讲解只到步骤和复杂度，不提供可提交代码。隐藏题、标程和测试点不会进入助手
 - **助手界面：** 对话页居中排布。上方可选难度和「跳过已 AC」，中间滚动消息，底部是圆角输入框（Enter 发送，Shift+Enter 换行）。开着相册背景时，系统里的自然图片和自己上传的壁纸都会留在页面后面，气泡和输入框用毛玻璃垫一层，字仍然清楚。关掉相册背景后，同一页变成浅色聊天界面
+- **助手历史：** 左侧列出自己最近的对话，按聊天原文搜索；点开一条就用原来的会话继续。手机上点右上角「历史」。回答还在逐段流出时不能再发送，也不能换一条历史。点「新对话」只清空当前画面，已保存的记录还在
 - **界面：** 设置里的「相册背景」会从 `web/backgrounds/` 随机取一张图；上传过壁纸后，可以用「使用我的壁纸」在自然背景和自选壁纸之间切换，虚化强度单独可调。关掉相册背景就是 LeetCode 白模式。确认框统一为站内弹窗。代码草稿按「用户 + 题目」存在本地，换账号不会串稿
 
 用户可见题号是 `display_index`（从 0 起），和数据库自增 `id` 分开。
@@ -50,13 +51,15 @@ Nginx → vibeoj (:8080) → MySQL
     │    判题线程池
     │    编译（限额）→ 每测试点 fork + setrlimit → 比对 stdout
     │
-    └─ /api/agent/health|chat|prefs → agent (:8090，仅本机)
+    └─ /api/agent/health|chat|prefs|conversations → agent (:8090，仅本机)
                                          ├─ 只读 MySQL 视图
                                          ├─ PostgreSQL
                                          └─ Milvus
 ```
 
-- 数据库连接池默认 32 条（`VIBEOJ_DB_POOL_SIZE`），网页请求和判题线程共用。空闲连接由后台每分钟检查并换掉，避免隔夜后第一次打开页面卡在重连上
+- 网页和判题线程共用 `VIBEOJ_DB_POOL_SIZE` 个连接槽位。启动先建 1 条，借出前检查存活。连接满时默认等待最多 5 秒。建连超时 3 秒，读写超时 5 秒，网络操作另计。每次只进行一次新握手，失败后退避 500 毫秒。连接断开后不自动重放业务 SQL。
+- 题目助手支持连续提问。例如先说“推荐几道入门题”，接着说“讲讲第一道怎么做”，查询“我的刷题进度”后仍能“继续讲”。“换一批”会排除近期已推荐的题。“我最近在练动态规划”会更新个人偏好，跨会话可用“我的偏好”查看。
+- 助手历史：登录后 `GET /api/agent/conversations?q=` 返回当前用户最近 50 条有过消息的会话。`q` 可省略；填写时按页面上出现过的原文做子串查找，最长 100 字。`GET /api/agent/conversations/{id}` 打开自己的一条，正文是当时给用户看的原文。题目卡片按保存的题目 id 重新查库，隐藏或已删除的题不再出现。未登录返回 401，打开别人的会话返回 404。这两处都不返回给模型续写用的内部文本
 - 前端静态资源在 `web/`，由同一进程直接提供
 - 生产配置：`deploy/production.env`；本地：`deploy/local.env`（建议端口 8081）
 - 助手配置：`agent/.env`（从 `agent/.env.example` 复制）。模型密钥、数据库密码和内部密钥只放环境变量，不进 Git
@@ -116,3 +119,19 @@ bash deploy/update-prod.sh
 ## 作者
 
 个人学习项目。[https://rinr.top](https://rinr.top)
+
+## 回归测试与部署检查
+
+在仓库根目录运行。小内存机器用单任务编译，避免与 MySQL、Milvus 争抢内存。目标文件、依赖文件、CMake 构建目录和可执行文件均由本机生成。
+
+```bash
+make -j1
+node --check web/js/pages/assistant.js
+(cd agent && .venv/bin/python -m pytest -q)
+g++ -std=c++17 test/pool_stress.cpp server/db/pool.cpp -lmysqlclient -pthread -o /tmp/vibeoj-pool-test
+(set -a; source deploy/local.env; /tmp/vibeoj-pool-test)
+```
+
+连接池测试使用测试环境的 MySQL，检查满池等待、会话过期后重连和 16 个线程共 800 次只读查询。上线前另用临时账号并发访问题库、题单、公告，核对状态码、延迟与 MySQL 的 `Threads_connected`。多实例部署时应累加各实例上限，并为其他应用和管理连接留出余量。
+
+更新二进制和 Agent 配置后，重启 `vibeoj`、`vibeoj-agent`。检查 `/api/agent/health` 并实际发起推荐与追问。健康检查只覆盖数据库和 Milvus，不验证外部模型余额。新 Nginx 模板直接代理历史接口，旧配置可经主服务转发两个只读历史路由。密钥仅放在服务器私有的 `agent/.env` 中。

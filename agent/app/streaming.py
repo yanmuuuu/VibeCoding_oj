@@ -22,15 +22,22 @@ class ProtocolParser:
         self.buf += chunk
         out: list[tuple[str, str]] = []
         if self.phase == "ids":
+            # Some providers put the JSON on the next line, even across chunks.
+            self.buf = self.buf.lstrip()
+            if self.buf.startswith("@@IDS"):
+                payload = self.buf[5:].lstrip()
+                if not payload:
+                    return []
+                self.buf = "@@IDS " + payload
             if "\n" not in self.buf:
                 return []
             line, rest = self.buf.split("\n", 1)
             self.buf = rest[1:] if rest.startswith("\n") else rest
             self.phase = "body"
             parsed = _parse_ids_line(line.strip())
-            if parsed is None:
+            if parsed is None and not line.startswith("@@IDS"):
                 out.append(("reply", line + "\n"))
-            else:
+            elif parsed is not None:
                 self.question_ids = parsed[0]
                 self.reasons = parsed[1]
         out.extend(self._drain(final=False))
@@ -43,7 +50,7 @@ class ProtocolParser:
             self.phase = "body"
             parsed = _parse_ids_line(line.strip())
             if parsed is None:
-                return [("reply", line)] if line else []
+                return [("reply", line)] if line and not line.startswith("@@IDS") else []
             self.question_ids = parsed[0]
             self.reasons = parsed[1]
             return []
