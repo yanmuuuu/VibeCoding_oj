@@ -26,3 +26,6 @@ __pycache__/
 .venv/
 
 /server/**/*.d
+
+/docker/milvus/volumes/
+/docker/milvus/.env
