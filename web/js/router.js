@@ -139,7 +139,8 @@ const App = {
             while (this._wanted !== this._painted) {
                 const target = this._wanted;
                 await this.render(target);
-                if (this._wanted === target) this._painted = target;
+                // The renderer may have changed the DOM even if the user already went back.
+                this._painted = target;
             }
         } finally {
             this._renderLoop = null;
@@ -275,10 +276,15 @@ const App = {
                 else renderError(main, e.message);
             }
             if (painted) {
-                main.classList.add('page-enter');
-                requestAnimationFrame(function() {
-                    main.classList.remove('page-enter');
-                });
+                if (this._entry) this._entry.cancel();
+                if (this.currentPage && this._wanted === rawHash && main.animate &&
+                    !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                    const offset = this.currentPage === 'assistant' ? -24 : 24;
+                    this._entry = main.animate([
+                        { transform: 'translateX(' + offset + 'px)', opacity: 0.45 },
+                        { transform: 'translateX(0)', opacity: 1 }
+                    ], { duration: 220, easing: 'cubic-bezier(.2,.75,.25,1)' });
+                }
                 this.currentPage = page;
             }
         } finally {

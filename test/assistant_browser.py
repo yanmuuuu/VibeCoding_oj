@@ -50,6 +50,31 @@ with sync_playwright() as driver:
             await pipe;
         }""")
         assert page.evaluate('parts') == ['你好', 'done']
+        page.add_script_tag(path="web/js/router.js")
+        page.evaluate("""async () => {
+            window.$ = s => document.querySelector(s);
+            App.ensureAuth = async () => {};
+            App.highlightNav = () => {};
+            window.renderProblems = async main => { main.textContent = '题库'; };
+            window.go = async path => {
+                App._wanted = path;
+                await App._drain();
+            };
+            await go('/problems');
+            await go('/assistant');
+            if (!document.querySelector('.assistant-page') || !App._entry) throw Error('entry');
+            await App._entry.finished;
+            await go('/problems');
+            if (App._entry.effect.getKeyframes()[0].transform !== 'translateX(-24px)') throw Error('return');
+            App._wanted = '/assistant';
+            const pending = App._drain();
+            App._wanted = '/problems';
+            await pending;
+            if ($('main').textContent !== '题库' || App.currentPage !== 'problems') throw Error('stale route');
+        }""")
+        page.emulate_media(reduced_motion="reduce")
+        page.evaluate("go('/assistant')")
+        assert page.evaluate("document.querySelector('main').getAnimations().length") == 0
         page.close()
     browser.close()
 print("Assistant browser checks passed")

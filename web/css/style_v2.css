@@ -1090,19 +1090,12 @@ body:not(.lc-white) .auth-box {
 }
 .auth-mascot { filter: drop-shadow(0 0 8px rgba(212,175,55,0.4)); }
 
-#content.page-leaving { opacity: 0; transform: translateY(6px); transition: opacity 0.14s ease, transform 0.14s ease; }
-#content.page-enter { animation: page-enter 0.38s ease forwards; }
 #nav-progress {
     position: fixed; top: 0; left: 0; height: 2px; width: 0; z-index: 10001;
     pointer-events: none; background: #d4af37; opacity: 0;
 }
 #nav-progress.active { opacity: 1; width: 72%; transition: width 8s cubic-bezier(0.1, 0.6, 0.2, 1); }
 body.lc-white #nav-progress { background: #5b6fd0; }
-@keyframes page-enter {
-    from { opacity: 0; transform: translateY(10px); }
-    to { opacity: 1; transform: translateY(0); }
-}
-
 #toast-container {
     position: fixed; top: 68px; right: 20px; z-index: 9999;
     display: flex; flex-direction: column; gap: 8px; pointer-events: none;
