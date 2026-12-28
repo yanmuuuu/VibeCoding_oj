@@ -1,19 +1,6 @@
 async function renderAssistant(main) {
     await App.ensureAuth();
-    var prefs = { default_difficulty: '', skip_solved: false, focus_topics: [] };
-    try {
-        prefs = await agentRequest('GET', '/api/agent/prefs');
-    } catch (e) {
-        if (e.status === 401) {
-            App.user = null;
-            App.navigate('#/login');
-            return;
-        }
-    }
-
     var conversationId = null;
-    var difficultyTouched = false;
-    var skipTouched = false;
     var sending = false;
     var loadToken = 0;
     var historyQuery = '';
@@ -34,25 +21,17 @@ async function renderAssistant(main) {
         + '<header class="assistant-top">'
         + '<h2 class="assistant-top-title">题目助手</h2>'
         + '<div class="assistant-controls">'
-        + '<label class="assistant-chip">难度 '
-        + '<select id="assistant-difficulty">'
-        + '<option value="">不限</option>'
-        + '<option value="简单">简单</option>'
-        + '<option value="中等">中等</option>'
-        + '<option value="困难">困难</option>'
-        + '</select></label>'
-        + '<label class="assistant-chip assistant-skip"><input type="checkbox" id="assistant-skip"> 跳过已 AC</label>'
         + '<button type="button" class="assistant-new assistant-history-toggle" id="assistant-history-open">历史</button>'
-        + '<button type="button" class="assistant-new" id="assistant-new">新对话</button>'
+        + '<button type="button" class="assistant-new" id="assistant-new">＋ 新对话</button>'
         + '</div></header>'
         + '<div class="assistant-stage">'
         + '<div id="assistant-empty" class="assistant-empty">'
         + '<h2>今天想练什么？</h2>'
-        + '<p>可以从公开题库里找题，也可以让我讲某一道题的思路。以前的对话留在历史记录里，可以再打开。</p>'
+        + '<p>告诉我想练的算法、难度，或直接说“跳过已通过的题”。</p>'
         + '<div class="assistant-suggestions">'
         + '<button type="button" class="assistant-suggest">推荐几道入门题</button>'
-        + '<button type="button" class="assistant-suggest">找几道动态规划的中等题</button>'
-        + '<button type="button" class="assistant-suggest">我的刷题进度</button>'
+        + '<button type="button" class="assistant-suggest">推荐中等动态规划题，跳过已 AC</button>'
+        + '<button type="button" class="assistant-suggest">二分查找为什么这么快？</button>'
         + '</div></div>'
         + '<div id="assistant-log" class="assistant-log" hidden></div>'
         + '</div>'
@@ -66,8 +45,6 @@ async function renderAssistant(main) {
         + '<p class="assistant-note">推荐不给完整解法，讲解只到步骤和复杂度</p>'
         + '</form></div></div>';
 
-    var difficulty = document.getElementById('assistant-difficulty');
-    var skip = document.getElementById('assistant-skip');
     var empty = document.getElementById('assistant-empty');
     var log = document.getElementById('assistant-log');
     var form = document.getElementById('assistant-form');
@@ -78,9 +55,6 @@ async function renderAssistant(main) {
     var historyList = document.getElementById('assistant-history-list');
     var historySearch = document.getElementById('assistant-search');
     var historyBackdrop = document.getElementById('assistant-history-backdrop');
-    difficulty.value = prefs.default_difficulty || '';
-    skip.checked = !!prefs.skip_solved;
-
     function fitComposer() {
         input.style.height = 'auto';
         input.style.height = Math.min(input.scrollHeight, 160) + 'px';
@@ -271,14 +245,12 @@ async function renderAssistant(main) {
         }
     }
 
-    difficulty.addEventListener('change', function () { difficultyTouched = true; });
-    skip.addEventListener('change', function () { skipTouched = true; });
     input.addEventListener('input', function () {
         fitComposer();
         syncSend();
     });
     input.addEventListener('keydown', function (event) {
-        if (event.key === 'Enter' && !event.shiftKey) {
+        if (!event.isComposing && event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault();
             if (sending || !input.value.trim()) return;
             if (typeof form.requestSubmit === 'function') form.requestSubmit();
@@ -289,6 +261,9 @@ async function renderAssistant(main) {
         if (sending) return;
         loadToken += 1;
         conversationId = null;
+        input.value = '';
+        fitComposer();
+        syncSend();
         showEmpty();
         renderHistory();
         closeHistoryDrawer();
@@ -337,8 +312,6 @@ async function renderAssistant(main) {
         fitComposer();
 
         var payload = { conversation_id: conversationId, message: text };
-        if (difficultyTouched) payload.difficulty = difficulty.value;
-        if (skipTouched) payload.skip_solved = skip.checked;
 
         var started = false;
         function dropThinking() {
