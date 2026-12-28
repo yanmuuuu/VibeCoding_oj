@@ -3,6 +3,7 @@
 仿 LeetCode 的 C++ 在线判题系统（ACM 模式：标准输入 / 标准输出）。
 
 **线上地址：** [https://rinr.top](https://rinr.top)
+当前线上使用 [Docker Compose 部署](docker/README.md)。下文 systemd 步骤仅用于宿主机部署或回退，不要同时启动。
 
 ---
 
@@ -139,11 +140,3 @@ g++ -std=c++17 test/pool_stress.cpp server/db/pool.cpp -lmysqlclient -pthread -o
 ### 页面并发与 HTTP 连接
 
 浏览器与 Nginx 可保持长连接。后端使用阻塞式 HTTP 工作线程，单个空闲连接会持续占用线程。因此 C++ 服务每次处理一个请求后关闭该连接。启动测试实例后运行 `python3 test/http_keepalive.py 8081`，直连测试端口发起 12 路共 72 次公告查询，核验响应状态、连接释放及 P95 延迟。排查切页卡顿时，对照数据库日志和直连耗时，尤其关注空闲连接等待造成的整秒延迟。
-
-## Milvus 向量库
-
-在 docker/milvus/.env 设置 MINIO_ACCESS_KEY 和 MINIO_SECRET_KEY，与 Milvus 的 MinIO 凭据保持一致。配置与数据卷需配套备份。运行以下命令启动依赖。
-
-```sh
-docker compose -f docker/milvus/docker-compose.yml up -d --wait
-```
