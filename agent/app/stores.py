@@ -205,6 +205,17 @@ class MysqlStore:
     async def all_questions(self):
         return await self._call(self._many, f"SELECT {_QUESTION_COLUMNS} FROM agent_question_public", ())
 
+    async def search_titles(self, term):
+        def run():
+            with self._borrow() as conn, conn.cursor() as cur:
+                cur.execute("""
+                    SELECT display_index, title FROM agent_question_public
+                    WHERE is_visible=1 AND LOCATE(%s, title)>0
+                    ORDER BY display_index, id LIMIT 10
+                """, (term,))
+                return cur.fetchall()
+        return await self._call(run)
+
     def _ac(self, user_id: int):
         with self._borrow() as conn:
             with conn.cursor() as cur:
@@ -635,10 +646,25 @@ class PgStore:
     async def last_locked_id(self, conversation_id: int):
         return await self._call(self._last_locked, conversation_id)
 
+    async def get_memo(self, user_id):
+        def run():
+            with self._connect() as conn:
+                row = conn.execute("SELECT note FROM agent_memos WHERE user_id=%s", (user_id,)).fetchone()
+                return row[0] if row else ""
+        return await self._call(run)
+
     def _commit(self, payload: dict) -> None:
         import json
 
         with self._connect() as conn:
+            note = payload.get("memo_update")
+            if note:
+                conn.execute("""
+                    INSERT INTO agent_memos(user_id, note) VALUES (%s, %s)
+                    ON CONFLICT(user_id) DO UPDATE SET note=EXCLUDED.note
+                """, (payload["user_id"], note))
+            elif note == "":
+                conn.execute("DELETE FROM agent_memos WHERE user_id=%s", (payload["user_id"],))
             conn.execute(
                 """
                 INSERT INTO agent_messages (
@@ -716,6 +742,12 @@ class CompositeRepo:
     def __init__(self, mysql: MysqlStore, pg: PgStore) -> None:
         self.mysql = mysql
         self.pg = pg
+
+    async def get_memo(self, user_id):
+        return await self.pg.get_memo(user_id)
+
+    async def search_titles(self, term):
+        return await self.mysql.search_titles(term)
 
     async def ping_mysql(self) -> bool:
         return await self.mysql.ping()

@@ -1211,3 +1211,41 @@ async def test_first_delta_before_model_finishes(world):
     resume.set()
     rest = [item async for item in events]
     assert done_of(rest)["reply"] == "先看根节点"
+
+
+@pytest.mark.asyncio
+async def test_chat_memory_and_titles(world):
+    _, repo, _, chat, embedder, _, engine, _, _ = world
+
+    async def answer(messages):
+        yield "今天怎么样？"
+
+    chat.stream_fn = answer
+    await run_turn(engine, repo, 1, "记住：叫我小雨")
+    assert await repo.get_memo(2) == ""
+    conv, first = await run_turn(engine, repo, 1, "你好")
+    assert "叫我小雨" in str(chat.stream_calls[-1])
+    _, follow = await run_turn(engine, repo, 1, "然后呢", conv)
+    assert chat.stream_calls[-1][-2]["content"] == done_of(first)["reply"]
+    await run_turn(engine, repo, 1, "清空长期记忆")
+    assert not await repo.get_memo(1)
+    repo.questions[501] = question(501, 101, "雨天")
+    repo.questions[502] = question(502, 102, "雨夜", visible=0)
+    _, found = await run_turn(engine, repo, 1, "查题名：雨")
+    assert done_of(found)["reply"] == "第101题 雨天"
+    assert not embedder.calls
+
+
+@pytest.mark.asyncio
+async def test_mysql_title_projection(world):
+    from unittest.mock import MagicMock
+    from app.stores import MysqlStore
+
+    store = MysqlStore(world[0], None)
+    store._borrow = MagicMock()
+    cursor = store._borrow.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+    cursor.fetchall.return_value = [(12, "100%")]
+    assert await store.search_titles("%") == [(12, "100%")]
+    sql, params = cursor.execute.call_args.args
+    assert params == ("%",)
+    assert "is_visible=1" in sql and "LIMIT 10" in sql

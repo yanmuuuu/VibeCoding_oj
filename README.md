@@ -149,3 +149,7 @@ g++ -std=c++17 test/pool_stress.cpp server/db/pool.cpp -lmysqlclient -pthread -o
 ### 页面并发与 HTTP 连接
 
 浏览器与 Nginx 可保持长连接。后端使用阻塞式 HTTP 工作线程，单个空闲连接会持续占用线程。因此 C++ 服务每次处理一个请求后关闭该连接。启动测试实例后运行 `python3 test/http_keepalive.py 8081`，直连测试端口发起 12 路共 72 次公告查询，核验响应状态、连接释放及 P95 延迟。排查切页卡顿时，对照数据库日志和直连耗时，尤其关注空闲连接等待造成的整秒延迟。
+
+## Agent 对话
+
+支持连续闲聊、跨会话备忘和只读查题。例如输入「记住：叫我小雨」或「查题名：二分」。详见 [Agent 使用与升级说明](SREADME.md)。
