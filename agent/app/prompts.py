@@ -13,7 +13,7 @@ def intent_messages(message: str, history: list[Round]) -> list[dict[str, str]]:
             "role": "system",
             "content": (
                 "你只做意图分类，不调用工具，不回答题目。"
-                "只输出一个 JSON 对象，intent 只能是 recommend、explain、algorithm、chitchat 之一。"
+                "只输出一个 JSON 对象，intent 只能是 recommend、explain、algorithm、progress、chitchat 之一。progress 仅用于询问本人刷题数量或通过进度。"
                 "algorithm 是独立的算法概念、复杂度或原理问题，包括对这些概念的追问。"
                 "推荐时同时输出 query 字段，结合前文把指代改写为独立的算法检索词，不添加用户未要求的条件。"
                 "recommend 是在找一批题。explain 是在问已经点名的一道题，或接着讲上一道。"

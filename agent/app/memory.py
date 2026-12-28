@@ -83,6 +83,7 @@ class MemoryVectors:
 class MemoryRepo:
     def __init__(self) -> None:
         self.users: dict[str, SessionUser] = {}
+        self.memos = {}
         self.questions: dict[int, PublicQuestion] = {}
         self.profiles: dict[int, Profile] = {}
         self.submissions: list[tuple[int, int, str]] = []
@@ -336,6 +337,13 @@ class MemoryRepo:
                 return message.get("locked_question_id")
         return None
 
+    async def get_memo(self, user_id):
+        return self.memos.get(user_id, "")
+
+    async def search_titles(self, term):
+        return sorted((q.display_index, q.title) for q in self.questions.values()
+                      if q.is_visible == 1 and term.casefold() in q.title.casefold())[:10]
+
     async def commit_turn(
         self,
         conversation_id: int,
@@ -352,7 +360,10 @@ class MemoryRepo:
         candidate_ids: list[int],
         filters: dict,
         prefs: Prefs | None,
+        memo_update: str | None = None,
     ) -> None:
+        if memo_update is not None:
+            self.memos[user_id] = memo_update
         self.messages.setdefault(conversation_id, [])
         self.messages[conversation_id].append(
             {

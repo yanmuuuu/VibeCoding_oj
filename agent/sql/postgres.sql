@@ -67,3 +67,8 @@ CREATE TABLE IF NOT EXISTS agent_checkpoints (
     filters         JSONB NOT NULL DEFAULT '{}',
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS agent_memos (
+    user_id BIGINT PRIMARY KEY,
+    note VARCHAR(500) NOT NULL
+);
