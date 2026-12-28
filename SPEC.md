@@ -9,13 +9,13 @@
 | **模式** | ACM（stdin/stdout），仅 C++ |
 | **前端** | 原生 HTML + CSS + JS（SPA + Hash 路由）+ ACE Editor (CDN) |
 | **后端** | C++ (cpp-httplib) 一体化：API Server + 静态文件 + ctemplate 模板 |
-| **数据库** | MySQL |
-| **部署** | 单机：Nginx 反代 + HTTPS（Let's Encrypt）+ systemd 常驻；详见 `deploy/运维手册.md` |
+| **数据存储** | MySQL 保存 OJ 业务数据，PostgreSQL 保存助手档案、偏好和对话，Milvus 存方法向量 |
+| **部署** | Nginx + HTTPS + [Docker Compose](docker/README.md) |
 | **线上地址** | https://rinr.top |
 
 ---
 
-## 2. 核心功能（MVP）
+## 2. 已实现功能
 
 ### 2.1 用户系统
 - 注册：用户名 + 密码（Argon2id 哈希存储）
@@ -124,30 +124,26 @@
 
 ---
 
-## 3. 延迟功能（V2）
+### 2.11 题目助手
 
-- 多语言判题（Java/Python 等）
-- Docker 化部署（当前为 systemd + Nginx 裸机部署）
-- 自定义题单（用户或管理员手动维护题目集合）
+登录后从 `#/assistant` 进入。用户可按难度找题、跳过已 AC 题目、追问上轮列表中的某一道题、切换推荐批次、查询个人进度或保存练习偏好。跳过已 AC 仅影响推荐。题卡显示从 0 开始的 `display_index`，链接使用数据库主键。
 
----
+助手通过 MySQL 视图读取登录态、题面和提交状态。题目保存、可见性变化或删除后，OJ 通知助手同步索引。同步失败不回滚题库变更。返回卡片前重新核对题目可见性。推荐只解释匹配原因，讲解可给出步骤和复杂度，不提供标程或隐藏测试点。详见 [助手规格](agent/spec.md)。
 
-## 3.1 生产部署（已实现）
+## 3. 后续功能
 
-| 组件 | 说明 |
-|------|------|
-| **域名** | `rinr.top` / `www.rinr.top` |
-| **HTTPS** | Certbot + Let's Encrypt 自动续期 |
-| **进程管理** | `systemd` 服务 `vibeoj`，开机自启 |
-| **配置** | `deploy/production.env`（不入 Git） |
-| **本地测试** | `make run-local` → `:8081`，读 `deploy/local.env` |
-| **上线更新** | `bash deploy/update-prod.sh`（停服 → pull → 编译 → 启服） |
+- 多语言判题（Java、Python 等）
+- 自定义题单
 
-完整运维命令见 **`deploy/运维手册.md`**。
+## 3.1 生产部署
 
----
+Nginx 处理 HTTPS。普通请求转给 `oj`（127.0.0.1:8080），助手公开接口转给 `agent`（127.0.0.1:8090）。两者使用宿主机网络，分别读取 `deploy/production.env` 和 `agent/.env`。MySQL、PostgreSQL 与 Nginx 由宿主机维护。Compose 同时管理 Milvus、MinIO 和 etcd。
+
+按 [部署指南](docker/README.md) 分别构建两个镜像，等待服务健康，再执行 `bash docker/check.sh`。systemd 仅用于宿主机部署或回退，切换前释放相同端口。
 
 ## 4. 架构图
+
+下图展示 OJ 主进程。HTTP 工作线程每次响应后关闭后端连接，浏览器到 Nginx 可保持长连接。网页和判题共用 MySQL 连接池，默认上限 12。助手另用最多 6 个只读连接。用 `python3 test/http_keepalive.py 8081` 直连本地实例检查并发切页延迟。
 
 ```
 ┌─────────────────────────────────────────────────┐
@@ -602,6 +598,19 @@ CREATE TABLE messages (
 
 ---
 
+### 题目助手接口
+
+| 方法 | 路径 | 行为 |
+|---|---|---|
+| GET | `/api/agent/health` | 检查 MySQL、PostgreSQL、Milvus，模型调用需另测 |
+| POST | `/api/agent/chat` | SSE 流式回答，同一会话同时只处理一轮 |
+| GET / DELETE | `/api/agent/prefs` | 读取或清除当前用户偏好 |
+| GET | `/api/agent/conversations?q=...` | 搜索当前用户历史消息，最多返回 50 条会话 |
+| GET | `/api/agent/conversations/{conversation_id}` | 恢复会话，其他用户的会话返回 404 |
+| POST | `/internal/reindex`、`/internal/delete` | 仅本机调用，校验 `X-Agent-Key`，禁止公网代理 |
+
+聊天、偏好和历史接口复用 OJ 登录 Cookie，未登录返回 401。
+
 ## 7. 判题管道详细流程
 
 ```
@@ -714,7 +723,9 @@ CREATE TABLE messages (
 
 ---
 
-## 9. 项目目录结构（实际实现）
+## 9. 项目目录结构
+
+主程序目录树之外，`agent/app/` 包含助手 API、检索、索引和存储逻辑，`agent/tests/` 包含验收测试。`docker/` 包含统一编排、镜像和自检脚本，`test/` 包含连接池及 HTTP 并发测试。
 
 ```
 MioOJ/
@@ -726,7 +737,7 @@ MioOJ/
 │   ├── local.env / production.env    # 本地/生产配置（不入 Git）
 │   ├── start.sh                      # 启动 vibeoj（读 env）
 │   ├── install.sh                    # 首次：Nginx + systemd
-│   ├── update-prod.sh                # 日常：停服 → pull → 编译 → 启服
+│   ├── update-prod.sh                # 仅 systemd：停服 → pull → 编译 → 启服
 │   ├── install-https.sh              # 阿里云证书 HTTPS（可选）
 │   └── 运维手册.md                    # 更新/暂停/重启/日志速查
 ├── CMakeLists.txt                    # CMake 构建配置
@@ -1206,7 +1217,7 @@ MioOJ/
 - [x] 公开主页「发私信」按钮（对他人显示；对自己隐藏）（Phase 29）
 - [x] 私信页 `#/messages?user=:id` 深链自动打开会话（Phase 29）
 
-> 多语言、Docker 化已移至 §3 延迟功能（V2），不属于 Phase 13 交付范围。
+> 多语言判题仍在规划中，容器部署见 §3.1。
 
 ### Phase 14 — 体验优化
 - [x] 测试数据隐私保护：`detail_json` 移除 `input`/`expected`/`actual` 字段，结果页只显示状态、耗时、内存
@@ -1531,7 +1542,7 @@ MioOJ/
 | 风险 | 影响 | 缓解策略 |
 |---|---|---|
 | 线程池只能并行有限任务 | 大量提交时延迟大 | MVP 可接受；后期可加 Redis 队列 |
-| setrlimit 不是完整沙箱 | 仍有逃逸风险（内核漏洞） | 个人学习项目可接受；V2 上 Docker |
+| setrlimit 不是完整沙箱 | 仍有逃逸风险（内核漏洞） | 当前容器共用宿主机网络，运行不可信代码需另配独立判题沙箱 |
 | MySQL BLOB/TEXT 存储大输入输出 | 慢查询，DB 膨胀 | 设置 `max_allowed_packet`；V2 可迁文件系统 |
 | 无 HTTPS | 密码明文传输 | 单机可用；生产环境加 Nginx 反代 |
 | ctemplate 学习成本 | 初期上手慢 | 仅用于骨架注入，复杂度低 |
@@ -1540,214 +1551,31 @@ MioOJ/
 
 ## 14. 依赖清单与安装指南
 
-### 14.1 依赖矩阵
+### 14.1 Linux 本地开发
 
-| 依赖 | 用途 | 获取方式 | 状态 |
-|---|---|---|---|
-| `g++` (≥13) | C++ 编译器 | 系统包 | ✅ 已安装 (13.3.0) |
-| `make` | 构建工具 | 系统包 | ✅ 已安装 |
-| `libmysqlclient-dev` | MySQL C 客户端 | apt | ✅ 已安装 (8.4.9) |
-| `mysql-server` | MySQL 数据库服务 | apt | ✅ 已安装 (8.4.9) |
-| `zlib1g-dev` | 压缩库（MySQL 依赖） | apt | ✅ 已安装 |
-| `libargon2-dev` | Argon2 密码哈希 | apt | ✅ 已安装 |
-| `cpp-httplib` | HTTP Server + 静态文件 | 已有头文件 | ✅ 已有（需复制到项目） |
-| `ctemplate` | HTML 模板引擎（骨架注入） | 源码编译到 `/usr/local` | ✅ 已安装 |
-| `libssl-dev` | OpenSSL 头文件（SHA256 / 随机数） | apt | ✅ 已安装 |
-
-| `ACE Editor` | 代码编辑器（语法高亮/自动补全） | CDN (cdnjs) | ✅ 已集成（v1.36.2） |
-| `marked.js` | Markdown 渲染（讨论功能） | CDN (cdnjs) | ⬜ 讨论功能开发时引入 |
-
-| `cmake` (≥3.14) | 构建系统（二选一） | apt | ⬜ 可选安装 |
-
-### 14.2 依赖安装（全部已完成）
+在仓库根目录执行。仓库已包含 `server/include/httplib.h`。依赖与 [Dockerfile](docker/Dockerfile) 中的 OJ 构建阶段一致。
 
 ```bash
-# libssl-dev 已安装（若缺失则执行）
-# sudo apt update && sudo apt install -y libssl-dev
+sudo apt-get update
+sudo apt-get install -y g++ make libmysqlclient-dev libssl-dev libargon2-dev libctemplate-dev zlib1g-dev mysql-server
+cp deploy/config.example.env deploy/local.env
 ```
 
-### 14.3 各依赖详情
+### 14.2 初始化数据库
 
-#### libssl-dev（需安装）
-- 提供 `<openssl/evp.h>` `<openssl/sha.h>` `<openssl/rand.h>`
-- 用于 Token 生成（SHA256）、安全随机数
-- 链接：`-lssl -lcrypto`
-
-#### libargon2-dev（已安装）
-- 头文件：`/usr/include/argon2.h`
-- 库文件：`/lib/x86_64-linux-gnu/libargon2.so`
-- 密码哈希算法 Argon2id（比 bcrypt 更现代，2015 年 PHC 冠军）
-- 链接：`-largon2`
-- 替代原 SPEC 中的 bcrypt 方案
-
-#### cpp-httplib（已有头文件）
-- 源文件：`/home/user1/OnlineJudge/comm/httplib.h`（6708 行，header-only）
-- **操作**：复制到项目中，例如 `server/include/httplib.h`
-- HTTP Server、路由匹配、静态文件服务、Cookie 解析
-- 不需要链接库，编译宏启用 OpenSSL：`-DCPPHTTPLIB_OPENSSL_SUPPORT`
-
-#### ctemplate（源码编译到 /usr/local）
-- 头文件：`/usr/local/include/ctemplate/template.h`
-- 库文件：`/usr/local/lib/libctemplate.so` `/usr/local/lib/libctemplate.a`
-- pkg-config：`/usr/local/lib/pkgconfig/libctemplate.pc`
-- 用于服务端 HTML 模板渲染（SPA 骨架注入）
-- 链接：`-L/usr/local/lib -lctemplate -lpthread`
-
-### 14.4 编译链接参考
-
-**方式一：CMake（推荐）**
+以下步骤仅适用于空库。已有库先备份并逐项对照表结构，避免重复执行迁移。当前 [schema.sql](server/db/schema.sql) 已包含私信表、标程、封禁、撤回和展示编号，无需重复运行 Phase 13、27、30、31。录题审核的两张表仍需 Phase 34。
 
 ```bash
-mkdir -p build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release
-make -j$(nproc)
-# 可执行文件: build/vibeoj
+sudo mysql < server/db/schema.sql
+sudo mysql vibeoj < server/db/migrate_phase34.sql
+sudo mysql vibeoj < server/db/seed.sql  # 可选，仅空库示例
 ```
 
-**方式二：Makefile**
+为主服务准备与 `deploy/local.env` 中主机、用户名和密码匹配的 MySQL 账号，授予 `vibeoj.*` 的 SELECT、INSERT、UPDATE、DELETE 权限。执行 `make -j1 && make run-local`，按模板访问 http://127.0.0.1:8081 。生产配置与本地配置分开保存。
 
-```makefile
-CXX      = g++
-CXXFLAGS = -std=c++17 -O2 -Wall -Wextra \
-           -Iserver/include \
-           -DCPPHTTPLIB_OPENSSL_SUPPORT
-LDFLAGS  = -lmysqlclient -lssl -lcrypto -largon2 \
-           -L/usr/local/lib -lctemplate -lpthread -lz
-```
+### 14.3 启用助手
 
-### 14.5 快速开始（首次运行）
-
-```bash
-# =============================================
-# 步骤 1: 安装系统依赖（如未安装）
-# =============================================
-sudo apt update && sudo apt install -y libssl-dev
-
-# =============================================
-# 步骤 2: 复制 cpp-httplib 头文件
-# =============================================
-mkdir -p server/include
-cp /home/user1/OnlineJudge/comm/httplib.h server/include/
-
-# =============================================
-# 步骤 3: 启动 MySQL 并创建数据库
-# =============================================
-sudo systemctl start mysql
-
-sudo mysql <<EOF
-CREATE DATABASE IF NOT EXISTS vibeoj DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE USER IF NOT EXISTS 'VibeOJUser'@'localhost' IDENTIFIED BY 'YOUR_DB_PASSWORD';
-GRANT ALL PRIVILEGES ON vibeoj.* TO 'VibeOJUser'@'localhost';
-FLUSH PRIVILEGES;
-EOF
-
-# 导入表结构（将 YOUR_DB_PASSWORD 换成实际密码，或改用 mysql -p 交互输入）
-mysql -u VibeOJUser -p vibeoj < server/db/schema.sql
-
-# 导入种子数据（2 道例题 + 15 个测试点）
-mysql -u VibeOJUser -p vibeoj < server/db/seed.sql
-
-# 导入 Phase 13 迁移（私信/消息表）
-mysql -u VibeOJUser -p vibeoj < server/db/migrate_phase13.sql
-
-# 导入 Phase 30 迁移（私信撤回 is_recalled 字段）
-mysql -u VibeOJUser -p vibeoj < server/db/migrate_phase30.sql
-
-# 导入 Phase 31 迁移（题目 display_index 展示编号）
-mysql -u VibeOJUser -p vibeoj < server/db/migrate_phase31.sql
-
-# 导入 Phase 34 迁移（用户录题 problem_proposals）
-mysql -u VibeOJUser -p vibeoj < server/db/migrate_phase34.sql
-
-# =============================================
-# 步骤 4: 编译项目
-# =============================================
-
-# 方式 A: CMake（推荐）
-mkdir -p build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release
-make -j$(nproc)
-cd ..
-
-# 方式 B: Makefile（传统）
-make
-
-# =============================================
-# 步骤 5: 启动服务器
-# =============================================
-./build/vibeoj    # CMake 编译的产物在 build/ 目录
-# 或
-./vibeoj          # Makefile 编译的产物在当前目录
-
-# =============================================
-# 访问: http://localhost:8080
-# 停止: Ctrl+C
-# =============================================
-```
-
-### 14.6 日常开发运行
-
-```bash
-# 本地测试（端口 8081，读 deploy/local.env）
-make clean && make && make run-local
-
-# 生产更新（服务器上：停服 → pull → 编译 → 启服）
-bash deploy/update-prod.sh
-
-# 仅编译 + 手动重启生产
-make -j$(nproc) && sudo systemctl restart vibeoj
-```
-
-详见 **`deploy/运维手册.md`**。
-
-### 14.7 配置说明
-
-敏感信息（数据库密码等）**不要**写进 `config.hpp` 或提交 Git。使用环境变量文件：
-
-```bash
-cp deploy/config.example.env deploy/local.env    # 本地测试
-# 编辑 deploy/local.env，填写 VIBEOJ_DB_PASSWORD
-
-make run-local   # 本地启动（读 deploy/local.env）
-```
-
-生产环境在服务器上维护 `deploy/production.env`（已加入 `.gitignore`），示例字段：
-
-```bash
-VIBEOJ_DB_PASSWORD=your_password_here
-DOMAIN=rinr.top
-PUBLIC_IP=your.public.ip.here
-```
-
-`server/config.hpp` 仅保留非敏感默认值；启动时由 `load_config_from_env()` 覆盖：
-
-```cpp
-struct Config {
-    int         port          = 8080;
-    std::string db_host       = "127.0.0.1";
-    std::string db_password   = "";   // 来自 VIBEOJ_DB_PASSWORD
-    // ...
-};
-```
-
-### 14.8 验证安装
-
-```bash
-# 头文件
-ls server/include/httplib.h              # cpp-httplib (header-only)
-ls /usr/local/include/ctemplate/template.h  # ctemplate
-ls /usr/include/openssl/evp.h            # OpenSSL
-ls /usr/include/argon2.h                 # Argon2
-ls /usr/include/mysql/mysql.h            # MySQL client
-
-# 链接库
-pkg-config --libs mysqlclient
-pkg-config --libs openssl
-PKG_CONFIG_PATH=/usr/local/lib/pkgconfig pkg-config --libs libctemplate
-ldconfig -p | grep -E "libargon2|libctemplate"
-```
-
----
+执行 `sudo mysql vibeoj < server/db/migrate_agent.sql`，单独给助手账号授予 `agent_question_public`、`agent_session_auth`、`agent_submission_status` 的 SELECT 权限。准备 PostgreSQL 数据库并启用 pg_trgm，以助手数据库账号执行 [postgres.sql](agent/sql/postgres.sql)。配置 Milvus 与模型服务后，按 [README](README.md) 启动助手。完整回归命令也见该文档。
 
 ## 15. 日志系统
 

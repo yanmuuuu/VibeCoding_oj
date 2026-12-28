@@ -393,10 +393,10 @@ data: {"conversation_id":1,"intent":"recommend","reply":"从题库里挑了这�
 
 - MySQL 沿用现有库，并增加第 4.1 节的只读视图和账号。
 - PostgreSQL、Milvus 单机跑在本机。PostgreSQL 启用 `pg_trgm`。
-- Agent 由 systemd 单独管理，只听 `127.0.0.1`。
+- 生产环境由 [统一 Compose](../docker/README.md) 管理 agent 容器，等待 Milvus 健康后启动。本地开发在 agent 目录运行 `python -m app`。生产只听 `127.0.0.1`。
 - Nginx 只把 `/api/agent/health`、`/api/agent/chat`、`/api/agent/prefs`、`/api/agent/conversations` 反代过去，并转发 Cookie。`/internal/` 没有公开 location。
 - `/api/agent/chat` 关闭代理缓冲，`proxy_read_timeout` 大于对话、嵌入、重排三次超时之和。Agent 对该响应加上 `X-Accel-Buffering: no` 和 `Cache-Control: no-cache`，避免正文被攒到结束才到达浏览器。
-- 配置放在 `agent/.env.example`（只含键名）和本机不入库的 env。
+- 配置放在 `agent/.env.example`（配置模板）和本机不入库的 env。
 
 Milvus 用单机部署，不搭集群。更新 OJ 时不要求同时重建向量。没有方法摘要的题不参与自动召回。向量未同步时仍可由 PostgreSQL 关键词检索，向量结果仅采用已同步的档案。没有有效关键词时按筛选条件查询题库。嵌入或向量查询失败时保留数据库结果，重排失败时保留召回顺序。方法摘要按候选 ID 批量查询，不读解法字段。回答前的可见性复核仍然生效。
 

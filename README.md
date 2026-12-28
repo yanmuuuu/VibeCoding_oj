@@ -14,12 +14,12 @@
 | 后端 | C++17，单进程 `vibeoj`（[cpp-httplib](https://github.com/yhirose/cpp-httplib) 同时提供 REST API 与静态文件） |
 | 数据库 | MySQL，C++ 连接池按需扩容，默认上限 12。Agent 独立复用至多 6 个只读连接 |
 | 认证 | Argon2id 密码哈希，随机 token 写入 `sessions`，Cookie 维持登录态 |
-| 判题 | `/usr/bin/g++ -O2 -std=c++17` 编译，线程池调度；每题 `fork` 子进程，`setrlimit` 限制 CPU / 内存 / 输出 |
+| 判题 | `/usr/bin/g++ -O2 -std=c++17` 编译，线程池调度；每个测试点 `fork` 子进程，`setrlimit` 限制 CPU / 内存 / 输出 |
 | 模板 | ctemplate 渲染初始 HTML 骨架 |
 | 前端 | 原生 HTML / CSS / JS，Hash 路由 SPA，无 npm 构建；代码编辑用 ACE Editor |
 | 题目助手 | Python、FastAPI、LangGraph。只监听 `127.0.0.1`，按固定步骤做意图识别、检索、重排和回答 |
 | 助手数据 | PostgreSQL 存方法摘要、对话和偏好；Milvus 存方法摘要向量。题目原文仍在 MySQL |
-| 部署 | Nginx 反代 + systemd 常驻 + Certbot（Let's Encrypt）HTTPS |
+| 部署 | Nginx 终止 HTTPS，Docker Compose 管理 oj、agent、Milvus、MinIO 和 etcd |
 
 对外品牌名是 **MioOJ**。二进制、数据库和 systemd 服务名仍是 `vibeoj`。
 
@@ -79,11 +79,16 @@ cd VibeCoding_oj
 cp deploy/config.example.env deploy/local.env
 # 填写 VIBEOJ_DB_PASSWORD，本地建议 VIBEOJ_PORT=8081
 
-make clean && make && make run-local
+# 仅对全新 MySQL 实例执行，已有库先核对迁移记录
+sudo mysql < server/db/schema.sql
+sudo mysql vibeoj < server/db/migrate_phase34.sql
+sudo mysql vibeoj < server/db/seed.sql  # 可选示例题
+# 创建与 local.env 匹配的应用账号并授予 vibeoj 库的读写权限
+make -j1 && make run-local
 # http://127.0.0.1:8081
 ```
 
-题目助手另外需要 PostgreSQL（启用 `pg_trgm`）和本机 Milvus。先执行 `server/db/migrate_agent.sql` 创建只读视图，再启动助手：
+题目助手另外需要 PostgreSQL（启用 `pg_trgm`）和本机 Milvus。先执行 `server/db/migrate_agent.sql` 创建只读视图，为助手账号仅授予这三个视图的 SELECT 权限。准备独立的 PostgreSQL 数据库，使用助手的数据库账号执行 [postgres.sql](agent/sql/postgres.sql)。本地启动命令如下，浏览器联调还需按 [Nginx 配置说明](agent/spec.md) 将助手接口代理到 8090。
 
 ```bash
 cd agent
@@ -96,16 +101,20 @@ cp .env.example .env   # 填写密钥、MySQL、PostgreSQL、Milvus
 
 OJ 在保存、隐藏或删除题目后，会用 `VIBEOJ_AGENT_URL` 和 `VIBEOJ_AGENT_KEY` 通知助手更新索引。通知失败不影响题目本身。
 
-服务器更新：
+### 生产更新
+
+首次部署先按 [容器部署指南](docker/README.md) 准备配置、数据目录和备份。已有 Compose 实例在仓库根目录执行以下命令。
 
 ```bash
-git pull
-bash deploy/update-prod.sh
+git pull --ff-only
+docker compose -f docker/compose.yaml config -q
+docker compose -f docker/compose.yaml build agent
+docker compose -f docker/compose.yaml build oj
+docker compose -f docker/compose.yaml up -d --wait --wait-timeout 240
+bash docker/check.sh
 ```
 
-运维命令（启停、日志、MySQL）见 [deploy/运维手册.md](deploy/运维手册.md)。
-
----
+自检覆盖首页、公告、助手数据源和容器内编译运行。另需登录验证流式回答和实际提交。宿主机回退步骤见 [运维手册](deploy/运维手册.md)。
 
 ## 文档
 
@@ -135,7 +144,7 @@ g++ -std=c++17 test/pool_stress.cpp server/db/pool.cpp -lmysqlclient -pthread -o
 
 连接池测试使用测试环境的 MySQL，检查满池等待、会话过期后重连和 16 个线程共 800 次只读查询。上线前另用临时账号并发访问题库、题单、公告，核对状态码、延迟与 MySQL 的 `Threads_connected`。多实例部署时应累加各实例上限，并为其他应用和管理连接留出余量。
 
-更新二进制和 Agent 配置后，重启 `vibeoj`、`vibeoj-agent`。检查 `/api/agent/health` 并实际发起推荐与追问。健康检查只覆盖数据库和 Milvus，不验证外部模型余额。新 Nginx 模板直接代理历史接口，旧配置可经主服务转发两个只读历史路由。密钥仅放在服务器私有的 `agent/.env` 中。
+修改源码后重新构建对应镜像，修改环境文件后用 Compose 的 `up -d` 应用配置。检查 `/api/agent/health` 并实际发起推荐与追问。健康检查只覆盖数据库和 Milvus，不验证外部模型余额。新 Nginx 模板直接代理历史接口，旧配置可经主服务转发两个只读历史路由。模型密钥只放在私有的 `agent/.env` 中。
 
 ### 页面并发与 HTTP 连接
 
