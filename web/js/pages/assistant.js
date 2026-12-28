@@ -438,10 +438,11 @@ async function readAgentStream(response, handlers) {
         var chunk = await reader.read();
         if (chunk.done) break;
         buffer += decoder.decode(chunk.value, { stream: true });
-        var parts = buffer.split('\n\n');
+        var parts = buffer.split(/\r?\n\r?\n/);
         buffer = parts.pop();
         parts.forEach(function (block) { dispatchAgentEvent(block, handlers); });
     }
+    buffer += decoder.decode();
     if (buffer.trim()) dispatchAgentEvent(buffer, handlers);
 }
 

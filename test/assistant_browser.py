@@ -35,6 +35,21 @@ with sync_playwright() as driver:
         page.press('#assistant-input', 'Enter')
         page.wait_for_function('sent.length === 1')
         assert page.evaluate('sent[0]') == {'conversation_id': None, 'message': '推荐简单题'}
+        page.evaluate(r"""() => {
+            window.parts = [];
+            window.pipe = readAgentStream(new Response(new ReadableStream({
+                start(c) { window.controller = c; }
+            })), {onDelta: d => parts.push(d.text), onDone: () => parts.push('done')});
+            const bytes = new TextEncoder().encode('event: delta\r\ndata: {"text":"你好"}\r\n\r\n');
+            for (const b of bytes) controller.enqueue(Uint8Array.of(b));
+        }""")
+        page.wait_for_function("parts[0] === '你好'")
+        page.evaluate(r"""async () => {
+            controller.enqueue(new TextEncoder().encode('event: done\ndata: {}\n\n'));
+            controller.close();
+            await pipe;
+        }""")
+        assert page.evaluate('parts') == ['你好', 'done']
         page.close()
     browser.close()
 print("Assistant browser checks passed")

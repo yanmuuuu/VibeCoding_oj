@@ -1187,3 +1187,27 @@ async def test_algorithm_followup_and_rewritten_query(world):
     assert embedder.calls == ["二分查找"]
     last = (await repo.recent_rounds(conv, 1))[-1]
     assert last.user_text == "推荐这种简单题，跳过已 AC" and last.difficulty == "简单"
+
+
+@pytest.mark.asyncio
+async def test_first_delta_before_model_finishes(world):
+    import asyncio
+    _, repo, vectors, chat, _, _, engine, _, _ = world
+    add_ready(repo, vectors, question(1, 0, "二叉树"), "BFS 层序遍历", "二叉树")
+    resume = asyncio.Event()
+
+    async def delayed(messages):
+        yield '@@IDS {"question_ids":[1]}\n先'
+        await resume.wait()
+        yield "看根节点"
+
+    chat.stream_fn = delayed
+    conv = await repo.create_conversation(1)
+    events = engine.events(user_id=1, conversation_id=conv, message="推荐二叉树",
+                           difficulty_set=False, difficulty_value="", skip_set=False, skip_value=False)
+    assert (await anext(events))[0] == "meta"
+    kind, data = await asyncio.wait_for(anext(events), 3)
+    assert kind == "delta" and data["text"] == "先"
+    resume.set()
+    rest = [item async for item in events]
+    assert done_of(rest)["reply"] == "先看根节点"

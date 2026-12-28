@@ -9,8 +9,6 @@ from .constants import CODE_FENCE_REPLACEMENT
 class ProtocolParser:
     """把模型输出里的题号行和讲解字段从用户可见正文里拆开。"""
 
-    _marker = "@@FIELD explanation"
-
     def __init__(self) -> None:
         self.phase = "ids"
         self.buf = ""
@@ -62,11 +60,13 @@ class ProtocolParser:
             idx = self.buf.find("@@FIELD")
             if idx == -1:
                 if not final:
-                    hold = len(self._marker)
-                    if len(self.buf) > hold:
-                        emit, self.buf = self.buf[:-hold], self.buf[-hold:]
-                        if emit:
-                            out.append((self.field, emit))
+                    # Only a partial marker can continue in the next model chunk.
+                    hold = next((n for n in range(6, 0, -1)
+                                 if self.buf.endswith("@@FIELD"[:n])), 0)
+                    end = len(self.buf) - hold
+                    if end:
+                        out.append((self.field, self.buf[:end]))
+                        self.buf = self.buf[end:]
                 elif self.buf:
                     out.append((self.field, self.buf))
                     self.buf = ""
@@ -132,9 +132,10 @@ class FenceFilter:
             if not self.in_fence:
                 start = self.buf.find("```")
                 if start == -1:
-                    if len(self.buf) > 2:
-                        out.append(self.buf[:-2])
-                        self.buf = self.buf[-2:]
+                    end = len(self.buf.rstrip("`"))
+                    if end:
+                        out.append(self.buf[:end])
+                        self.buf = self.buf[end:]
                     break
                 if start:
                     out.append(self.buf[:start])
