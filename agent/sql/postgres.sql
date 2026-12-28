@@ -72,3 +72,6 @@ CREATE TABLE IF NOT EXISTS agent_memos (
     user_id BIGINT PRIMARY KEY,
     note VARCHAR(500) NOT NULL
 );
+
+ALTER TABLE agent_memos
+    ADD COLUMN IF NOT EXISTS preferences JSONB NOT NULL DEFAULT '{}'::jsonb;

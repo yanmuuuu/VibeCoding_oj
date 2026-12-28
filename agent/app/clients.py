@@ -79,7 +79,7 @@ class DeepSeekChat:
 
     async def complete(self, messages: list[dict]) -> str:
         try:
-            result = await self.model.ainvoke(_to_messages(messages))
+            result = await self.model.ainvoke(_to_messages(messages), temperature=0)
         except (ModelError, ThinkingEnabledError):
             raise
         except Exception as exc:

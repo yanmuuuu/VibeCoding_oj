@@ -68,6 +68,22 @@ class FakeChat:
     async def complete(self, messages):
         self.complete_calls.append(messages)
         text = messages[-1]["content"]
+        predictions = {
+            "我的偏好": {"intent": "preferences"},
+            "我的刷题进度": {"intent": "progress"},
+            "记住：叫我小雨": {"intent": "chitchat", "profile": {"nickname": "小雨"}},
+            "清空长期记忆": {"intent": "memory_clear"},
+            "查题名：雨": {"intent": "search_titles", "query": "雨"},
+            "我最近在练二叉树，以后都跳过我做过的": {
+                "intent": "chitchat", "practice": {"focus_topics": ["二叉树"], "skip_solved": True}},
+            "以后都跳过我做过的，以后都看困难，我最近在练图论，推荐几道题": {
+                "intent": "recommend", "practice": {"focus_topics": ["图论"], "skip_solved": True,
+                                                      "default_difficulty": "困难"}},
+        }
+        if "只判断此句" in messages[0]["content"]:
+            return '{"clear":true}'
+        if text in predictions:
+            return json.dumps(predictions[text], ensure_ascii=False)
         if "推荐" in text:
             intent = "recommend"
         elif any(token in text for token in ("讲", "怎么", "方法", "复杂度", "难度", "时间", "第", "#", "道")) or text.strip().isdigit():
@@ -916,7 +932,6 @@ async def test_history_list_keeps_latest_fifty_of_current_user():
                 intent="chitchat",
                 candidate_ids=[],
                 filters={},
-                prefs=None,
             )
         other = await repo.create_conversation(2)
         await repo.commit_turn(
@@ -933,7 +948,6 @@ async def test_history_list_keeps_latest_fifty_of_current_user():
             intent="chitchat",
             candidate_ids=[],
             filters={},
-            prefs=None,
         )
         listed = await client.get("/api/agent/conversations", cookies={"token": "alpha"})
         titles = [item["title"] for item in listed.json()["conversations"]]
@@ -1222,13 +1236,13 @@ async def test_chat_memory_and_titles(world):
 
     chat.stream_fn = answer
     await run_turn(engine, repo, 1, "记住：叫我小雨")
-    assert await repo.get_memo(2) == ""
+    assert await repo.get_personal_prefs(2) == {}
     conv, first = await run_turn(engine, repo, 1, "你好")
-    assert "叫我小雨" in str(chat.stream_calls[-1])
+    assert "小雨" in str(chat.stream_calls[-1])
     _, follow = await run_turn(engine, repo, 1, "然后呢", conv)
     assert chat.stream_calls[-1][-2]["content"] == done_of(first)["reply"]
     await run_turn(engine, repo, 1, "清空长期记忆")
-    assert not await repo.get_memo(1)
+    assert not await repo.get_personal_prefs(1)
     repo.questions[501] = question(501, 101, "雨天")
     repo.questions[502] = question(502, 102, "雨夜", visible=0)
     _, found = await run_turn(engine, repo, 1, "查题名：雨")
@@ -1249,3 +1263,84 @@ async def test_mysql_title_projection(world):
     sql, params = cursor.execute.call_args.args
     assert params == ("%",)
     assert "is_visible=1" in sql and "LIMIT 10" in sql
+
+
+@pytest.mark.asyncio
+async def test_natural_preferences_and_tools(world):
+    _, repo, _, chat, _, _, engine, _, _ = world
+    repo.questions[501] = question(501, 101, "二分答案")
+    repo.submissions.append((1, 501, "AC"))
+    repo.personal_prefs[1] = {"legacy": "准备校赛"}
+    choices = iter([
+        {"intent": "algorithm", "profile": {"nickname": "小沐", "programming_language": "C++"}},
+        {"intent": "chitchat", "profile": {"nickname": "阿沐", "reply_language": "中文"},
+         "practice": {"default_difficulty": "中等"}},
+        {"intent": "algorithm", "profile": {}},
+        {"intent": "memory_read"},
+        {"intent": "search_titles", "query": "二分"},
+        {"intent": "progress"},
+        {"intent": "memory_clear"}, {"clear": False},
+        {"intent": "memory_clear"}, {"clear": True},
+    ])
+
+    async def decide(messages):
+        return json.dumps(next(choices))
+
+    chat.complete = decide
+    await run_turn(engine, repo, 1, "我叫小沐，平时用C++，能讲下二分吗？")
+    assert "小沐" in str(chat.stream_calls[-1]) and "C++" in str(chat.stream_calls[-1])
+    await run_turn(engine, repo, 1, "还是喊我阿沐吧，习惯中文，今后练中等难度")
+    await run_turn(engine, repo, 1, "这次用Java说说DFS")
+    assert "C++" in str(chat.stream_calls[-1])
+    _, read = await run_turn(engine, repo, 1, "对我还有哪些印象？")
+    reply = done_of(read)["reply"]
+    assert all(x in reply for x in ("阿沐", "中文", "C++", "准备校赛"))
+    assert "Java" not in reply and "小沐" not in reply
+    _, titles = await run_turn(engine, repo, 1, "有没有标题包含二分的？")
+    assert "二分答案" in done_of(titles)["reply"]
+    _, progress = await run_turn(engine, repo, 1, "我一共拿下几道了？")
+    assert "通过 1 道" in done_of(progress)["reply"]
+    await run_turn(engine, repo, 1, "不要清空我的记忆")
+    assert (await repo.get_personal_prefs(1))["nickname"] == "阿沐"
+    await run_turn(engine, repo, 1, "把关于我的记忆全忘了吧")
+    assert not await repo.get_personal_prefs(1)
+    assert (await repo.get_prefs(1)).default_difficulty == "中等"
+
+
+@pytest.mark.asyncio
+async def test_invalid_proposals_and_failed_generation_do_not_write(world):
+    _, repo, _, chat, _, _, engine, _, _ = world
+
+    async def invalid(messages):
+        return json.dumps({"intent": "chitchat", "user_id": 2,
+                           "profile": {"nickname": "凭空猜的", "password": "abc", "style": ["abc"]},
+                           "practice": {"skip_solved": "false", "focus_topics": ["臆测"], "default_difficulty": 1}})
+
+    chat.complete = invalid
+    await run_turn(engine, repo, 1, "abc")
+    assert not repo.prefs and not repo.personal_prefs
+
+    async def valid(messages):
+        return '{"intent":"chitchat","profile":{"nickname":"小林"}}'
+
+    async def broken(messages):
+        yield "你好"
+        raise RuntimeError("model offline")
+
+    chat.complete = valid
+    chat.stream_fn = broken
+    _, results = await run_turn(engine, repo, 1, "我叫小林")
+    assert results[-1][0] == "error" and not repo.personal_prefs
+
+
+def test_model_preference_field_validation():
+    from app.preferences import profile_changes, practice_changes
+
+    message = "以后叫我小鹿，习惯用 C++，我在练二分"
+    assert profile_changes({"nickname": "小鹿", "programming_language": "C++",
+                            "style": "随便", "legacy": "小鹿"}, message) == {
+        "nickname": "小鹿", "programming_language": "C++"}
+    assert practice_changes({"focus_topics": ["二分", "二分"], "skip_solved": False},
+                            message) == {"focus_topics": ["二分"], "skip_solved": False}
+    assert not profile_changes({"nickname": "13800000000"}, "手机号13800000000")
+    assert not practice_changes({"focus_topics": ["二分"] * 6, "skip_solved": 1}, message)

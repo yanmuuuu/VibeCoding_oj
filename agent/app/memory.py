@@ -83,7 +83,7 @@ class MemoryVectors:
 class MemoryRepo:
     def __init__(self) -> None:
         self.users: dict[str, SessionUser] = {}
-        self.memos = {}
+        self.personal_prefs = {}
         self.questions: dict[int, PublicQuestion] = {}
         self.profiles: dict[int, Profile] = {}
         self.submissions: list[tuple[int, int, str]] = []
@@ -337,8 +337,8 @@ class MemoryRepo:
                 return message.get("locked_question_id")
         return None
 
-    async def get_memo(self, user_id):
-        return self.memos.get(user_id, "")
+    async def get_personal_prefs(self, user_id):
+        return dict(self.personal_prefs.get(user_id, {}))
 
     async def search_titles(self, term):
         return sorted((q.display_index, q.title) for q in self.questions.values()
@@ -359,11 +359,14 @@ class MemoryRepo:
         intent: str,
         candidate_ids: list[int],
         filters: dict,
-        prefs: Prefs | None,
-        memo_update: str | None = None,
+        personal_changes: dict | None = None,
+        clear_personal: bool = False,
+        practice_changes: dict | None = None,
     ) -> None:
-        if memo_update is not None:
-            self.memos[user_id] = memo_update
+        if clear_personal:
+            self.personal_prefs.pop(user_id, None)
+        elif personal_changes:
+            self.personal_prefs.setdefault(user_id, {}).update(personal_changes)
         self.messages.setdefault(conversation_id, [])
         self.messages[conversation_id].append(
             {
@@ -397,7 +400,9 @@ class MemoryRepo:
                 "skip_solved": bool(filters.get("skip_solved", False)),
             },
         }
-        if prefs is not None:
-            self.prefs[user_id] = prefs
+        if practice_changes:
+            prefs = self.prefs.setdefault(user_id, Prefs(user_id=user_id))
+            for key, value in practice_changes.items():
+                setattr(prefs, key, value)
         self._touch(conversation_id)
         self.audit.append({"conversation_id": conversation_id, "content_for_model": content_for_model})

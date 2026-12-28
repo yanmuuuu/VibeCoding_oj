@@ -152,4 +152,4 @@ g++ -std=c++17 test/pool_stress.cpp server/db/pool.cpp -lmysqlclient -pthread -o
 
 ## Agent 对话
 
-支持连续闲聊、跨会话备忘和只读查题。例如输入「记住：叫我小雨」或「查题名：二分」。详见 [Agent 使用与升级说明](SREADME.md)。
+支持连续闲聊、自动更新跨会话偏好和只读查题。可以直接说「我叫小雨，平时用 C++」或「有没有题名带二分的题？」。详见 [Agent 使用与升级说明](SREADME.md)。

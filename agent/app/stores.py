@@ -646,25 +646,29 @@ class PgStore:
     async def last_locked_id(self, conversation_id: int):
         return await self._call(self._last_locked, conversation_id)
 
-    async def get_memo(self, user_id):
+    async def get_personal_prefs(self, user_id):
         def run():
             with self._connect() as conn:
-                row = conn.execute("SELECT note FROM agent_memos WHERE user_id=%s", (user_id,)).fetchone()
-                return row[0] if row else ""
+                row = conn.execute("SELECT note, preferences FROM agent_memos WHERE user_id=%s", (user_id,)).fetchone()
+                if not row:
+                    return {}
+                note, preferences = row
+                return {**preferences, "legacy": note} if note else preferences
         return await self._call(run)
 
     def _commit(self, payload: dict) -> None:
         import json
 
         with self._connect() as conn:
-            note = payload.get("memo_update")
-            if note:
-                conn.execute("""
-                    INSERT INTO agent_memos(user_id, note) VALUES (%s, %s)
-                    ON CONFLICT(user_id) DO UPDATE SET note=EXCLUDED.note
-                """, (payload["user_id"], note))
-            elif note == "":
+            changes = payload.get("personal_changes")
+            if payload.get("clear_personal"):
                 conn.execute("DELETE FROM agent_memos WHERE user_id=%s", (payload["user_id"],))
+            elif changes:
+                conn.execute("""
+                    INSERT INTO agent_memos(user_id, note, preferences) VALUES (%s, '', %s::jsonb)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                        preferences = agent_memos.preferences || EXCLUDED.preferences
+                """, (payload["user_id"], json.dumps(changes)))
             conn.execute(
                 """
                 INSERT INTO agent_messages (
@@ -711,23 +715,26 @@ class PgStore:
                     json.dumps(payload["filters"]),
                 ),
             )
-            prefs = payload["prefs"]
-            if prefs is not None:
+            changes = payload.get("practice_changes")
+            if changes:
                 conn.execute(
                     """
                     INSERT INTO user_agent_prefs (user_id, default_difficulty, skip_solved, focus_topics)
                     VALUES (%s,%s,%s,%s::jsonb)
                     ON CONFLICT (user_id) DO UPDATE SET
-                        default_difficulty=EXCLUDED.default_difficulty,
-                        skip_solved=EXCLUDED.skip_solved,
-                        focus_topics=EXCLUDED.focus_topics,
+                        default_difficulty=CASE WHEN %s THEN EXCLUDED.default_difficulty ELSE user_agent_prefs.default_difficulty END,
+                        skip_solved=CASE WHEN %s THEN EXCLUDED.skip_solved ELSE user_agent_prefs.skip_solved END,
+                        focus_topics=CASE WHEN %s THEN EXCLUDED.focus_topics ELSE user_agent_prefs.focus_topics END,
                         updated_at=NOW()
                     """,
                     (
-                        prefs.user_id,
-                        prefs.default_difficulty,
-                        prefs.skip_solved,
-                        json.dumps(prefs.focus_topics),
+                        payload["user_id"],
+                        changes.get("default_difficulty", ""),
+                        changes.get("skip_solved", False),
+                        json.dumps(changes.get("focus_topics", [])),
+                        "default_difficulty" in changes,
+                        "skip_solved" in changes,
+                        "focus_topics" in changes,
                     ),
                 )
             conn.commit()
@@ -743,8 +750,8 @@ class CompositeRepo:
         self.mysql = mysql
         self.pg = pg
 
-    async def get_memo(self, user_id):
-        return await self.pg.get_memo(user_id)
+    async def get_personal_prefs(self, user_id):
+        return await self.pg.get_personal_prefs(user_id)
 
     async def search_titles(self, term):
         return await self.mysql.search_titles(term)
