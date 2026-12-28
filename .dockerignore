@@ -1,0 +1,16 @@
+**
+!Makefile
+!server/
+!server/**
+server/**/*.o
+server/**/*.d
+!web/
+!web/**
+!agent/
+!agent/app/
+!agent/app/**
+!agent/requirements.txt
+!agent/sql/
+!agent/sql/**
+**/__pycache__
+**/.env

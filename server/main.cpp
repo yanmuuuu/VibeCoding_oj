@@ -171,10 +171,11 @@ int main() {
     serve_spa(svr);
 
     g_svr = &svr;
-    LOG_INFO("MioOJ Server binding to http://0.0.0.0:" + std::to_string(g_config.port));
-    std::cout << "VibeOJ Server binding to http://0.0.0.0:" << g_config.port << std::endl;
+    const auto bind_host = cfg_env("VIBEOJ_BIND", "0.0.0.0");
+    LOG_INFO("MioOJ Server binding to http://" + bind_host + ":" + std::to_string(g_config.port));
+    std::cout << "VibeOJ Server binding to http://" + bind_host + ":" << g_config.port << std::endl;
 
-    if (!svr.listen("0.0.0.0", g_config.port)) {
+    if (!svr.listen(bind_host.c_str(), g_config.port)) {
         LOG_ERROR("Failed to bind to port " + std::to_string(g_config.port) +
                   ". Port may already be in use. Is another instance running?");
         g_svr = nullptr;

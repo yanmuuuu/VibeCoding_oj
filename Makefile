@@ -1,6 +1,7 @@
 # 本地测试:  make clean && make && make run-local   → http://127.0.0.1:8081
 # 生产更新:  bash deploy/update-prod.sh              → http://rinr.top
-CXXFLAGS = -std=c++17 -O2 -Wall -Wextra -Wno-deprecated-declarations \
+OPTFLAGS ?= -O2
+CXXFLAGS = -std=c++17 $(OPTFLAGS) -Wall -Wextra -Wno-deprecated-declarations \
            -Iserver/include -I/usr/include/mysql \
            -DCPPHTTPLIB_OPENSSL_SUPPORT
 LDFLAGS  = -lmysqlclient -lssl -lcrypto -largon2 \

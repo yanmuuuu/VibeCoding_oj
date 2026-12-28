@@ -29,3 +29,4 @@ __pycache__/
 
 /docker/milvus/volumes/
 /docker/milvus/.env
+/docker/.env

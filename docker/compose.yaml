@@ -1,0 +1,58 @@
+name: vibeoj
+include:
+  - milvus/docker-compose.yml
+services:
+  agent:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: agent
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.12-slim}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    network_mode: host
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    env_file: ../agent/.env
+    environment:
+      AGENT_HOST: 127.0.0.1
+      AGENT_PORT: ${OJ_AGENT_PORT:-8090}
+    depends_on:
+      standalone:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; assert json.load(urllib.request.urlopen('http://127.0.0.1:${OJ_AGENT_PORT:-8090}/api/agent/health',timeout=8))['ok']"]
+      interval: 15s
+      timeout: 12s
+      start_period: 60s
+      retries: 5
+  oj:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: oj
+      args:
+        UBUNTU_IMAGE: ${UBUNTU_IMAGE:-ubuntu:24.04}
+        APT_MIRROR: ${APT_MIRROR:-}
+    network_mode: host
+    restart: unless-stopped
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 256
+    env_file: ../deploy/production.env
+    environment:
+      VIBEOJ_BIND: 127.0.0.1
+      VIBEOJ_PORT: ${OJ_PORT:-8080}
+      VIBEOJ_AGENT_URL: http://127.0.0.1:${OJ_AGENT_PORT:-8090}
+      VIBEOJ_LOG_FILE: /app/logs/vibeoj.log
+    volumes:
+      - ../logs:/app/logs
+      - ../web/avatars:/app/web/avatars
+      - ../web/backgrounds:/app/web/backgrounds
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:${OJ_PORT:-8080}/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
