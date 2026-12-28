@@ -250,7 +250,7 @@ def parse_message(message: str) -> ParsedMessage:
         parsed.skip = True
     elif re.search(r"不要跳过|包括我做过|包含做过|包含已\s*AC|包括已\s*AC", original, re.I):
         parsed.skip = False
-    elif re.search(r"跳过我做过|没做过|未做过|还没做过|还没\s*AC|未\s*AC|不要做过的", original, re.I):
+    elif re.search(r"跳过(?:我做过|已\s*AC|已通过)|没做过|未做过|还没做过|还没\s*AC|未\s*AC|不要做过的", original, re.I):
         parsed.skip = True
     return parsed
 

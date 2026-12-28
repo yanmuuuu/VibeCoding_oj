@@ -1159,3 +1159,31 @@ async def test_prefs_across_conversations(world):
     assert "二叉树" in done_of(events)["reply"]
     _, events = await run_turn(engine, repo, 2, "我的偏好")
     assert "二叉树" not in done_of(events)["reply"]
+
+
+@pytest.mark.asyncio
+async def test_algorithm_followup_and_rewritten_query(world):
+    _, repo, _, chat, embedder, _, engine, _, _ = world
+
+    async def decide(messages):
+        if "推荐" in messages[-1]["content"]:
+            return '{"intent":"recommend","query":"二分查找"}'
+        return '{"intent":"algorithm"}'
+
+    async def answer(messages):
+        yield "每轮缩小一半，"
+        yield "复杂度为 O(log n)。"
+
+    chat.complete = decide
+    chat.stream_fn = answer
+    conv, first = await run_turn(engine, repo, 1, "二分查找是什么")
+    assert done_of(first)["problems"] == []
+    _, follow = await run_turn(engine, repo, 1, "为什么", conv)
+    assert done_of(follow)["intent"] == "algorithm"
+    assert chat.stream_calls[-1][-2]["content"] == done_of(first)["reply"]
+    assert not embedder.calls
+    await run_turn(engine, repo, 1, "推荐这种简单题，跳过已 AC", conv)
+    assert parse_message("跳过已 AC").skip is True
+    assert embedder.calls == ["二分查找"]
+    last = (await repo.recent_rounds(conv, 1))[-1]
+    assert last.user_text == "推荐这种简单题，跳过已 AC" and last.difficulty == "简单"

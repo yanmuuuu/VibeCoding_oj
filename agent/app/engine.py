@@ -93,13 +93,18 @@ class Engine:
     def _compile(self):
         graph = StateGraph(AgentState)
         graph.add_node("classify", self.classify)
+        graph.add_node("algorithm", self.algorithm)
+        graph.add_edge("algorithm", END)
         graph.add_node("parse", self.parse)
         graph.add_node("recall", self.recall)
         graph.add_node("visibility", self.visibility)
         graph.add_node("rerank", self.rerank)
         graph.add_node("generate", self.generate)
         graph.add_edge(START, "classify")
-        graph.add_edge("classify", "parse")
+        graph.add_conditional_edges(
+            "classify", lambda state: "algorithm" if state["intent"] == "algorithm" else "parse",
+            {"algorithm": "algorithm", "parse": "parse"},
+        )
         graph.add_conditional_edges(
             "parse",
             self.after_parse,
@@ -185,6 +190,7 @@ class Engine:
     async def classify(self, state: AgentState, config=None) -> dict:
         history = await self.repo.recent_rounds(state["conversation_id"], self.settings.history_rounds)
         message = state["message"].strip()
+        query = message
         if PROGRESS.fullmatch(message):
             intent = "progress"
         elif message.rstrip("？?。") in {"我的偏好", "我的刷题偏好", "你记住了什么"}:
@@ -192,14 +198,18 @@ class Engine:
         elif MORE.match(message) and any(turn.intent == "recommend" for turn in history):
             intent = "recommend"
         elif message.rstrip("？?。") in {"继续", "接着讲", "继续讲", "为什么", "然后呢"} and history:
-            intent = "explain"
+            intent = "algorithm" if history[-1].intent == "algorithm" else "explain"
         else:
             text = await self.chat.complete(intent_messages(message, history))
             try:
-                intent = extract_json_object(text).get("intent")
+                decision = extract_json_object(text)
+                intent = decision.get("intent")
+                rewrite = decision.get("query")
+                if intent == "recommend" and isinstance(rewrite, str) and 0 < len(rewrite.strip()) <= 200:
+                    query = rewrite.strip()
             except ValueError:
                 intent = text.strip().lower()
-            if intent not in {"recommend", "explain", "chitchat"}:
+            if not isinstance(intent, str) or intent not in {"recommend", "explain", "chitchat", "algorithm"}:
                 refs = parse_message(message)
                 if refs.ordinals or refs.display_indexes or refs.question_ids or refs.bare_number is not None:
                     intent = "explain"
@@ -208,7 +218,28 @@ class Engine:
                 else:
                     intent = "chitchat"
         await emit_queue.get().put(("meta", {"intent": intent}))
-        return {"intent": intent, "history": history}
+        return {"intent": intent, "history": history, "query": query}
+
+    async def algorithm(self, state: AgentState) -> dict:
+        messages = [{"role": "system", "content": (
+            "用中文讲清算法原理、适用条件和复杂度，必要时用小例子。"
+            "不提供可提交代码，不声称访问题库、标程或用户数据。"
+        )}]
+        for turn in state["history"]:
+            if turn.intent == "algorithm":
+                messages.extend([{"role": "user", "content": turn.user_text},
+                                 {"role": "assistant", "content": turn.content_for_model}])
+        messages.append({"role": "user", "content": state["message"]})
+        guard = FenceFilter()
+        parts = []
+        async for chunk in self.chat.stream(messages):
+            for piece in guard.feed(chunk):
+                parts.append(piece)
+                await emit_queue.get().put(("delta", {"field": "reply", "text": piece}))
+        for piece in guard.finish():
+            parts.append(piece)
+            await emit_queue.get().put(("delta", {"field": "reply", "text": piece}))
+        return {"reply": "".join(parts)}
 
     def after_parse(self, state: AgentState) -> str:
         if state.get("halt") or state.get("intent") == "chitchat":
@@ -226,7 +257,7 @@ class Engine:
             topics = "、".join(prefs.focus_topics) or "不限"
             skip = "跳过" if prefs.skip_solved else "保留"
             return self._halt(f"你的默认难度为{prefs.default_difficulty or '不限'}，关注方向为{topics}，推荐时{skip}已通过的题。")
-        query = message
+        query = state["query"]
         excluded = set()
         previous = None
         if intent == "recommend" and MORE.match(message.strip()):
