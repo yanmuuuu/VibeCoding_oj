@@ -11,7 +11,18 @@
 - [x] C · 增量回答。沿用 POST 和 SSE，减少首段缓冲，验证模型结束前可读正文、跨包中文、结束事件及断流处理。保留代码过滤和历史完整性检查。
 - [x] D · 页面过渡。在路由完成渲染时为主内容添加短滑动，兼容减少动态效果设置。验证题库与助手往返、快速连续切换和最终路由。
 
-整体验收运行 agent/tests、前端语法与交互回归。测试替身与真实服务验证分开记录。
+### 回归记录
+
+A 至 D 依次对应 `9fd916c`、`e2db9ab`、`388be94`、`1b87269`。助手测试 35 项通过，前端 JS 语法检查通过。Chrome 在 390 和 1280 像素宽度下通过会话、SSE 和路由检查。模型、存储与浏览器接口使用测试替身，未验证生产代理和真实模型延迟。
+
+安装助手测试依赖后，在仓库根目录用同一 Python 环境执行以下命令。浏览器测试另需本机 Chrome 和 Playwright。
+
+```sh
+(cd agent && python -m pytest -q)
+python -m pip install playwright
+python test/assistant_browser.py
+find web/js -name '*.js' -exec node --check {} \;
+```
 
 ## 1. 项目概述
 
