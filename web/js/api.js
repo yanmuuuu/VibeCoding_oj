@@ -14,9 +14,9 @@ const API = {
             if (resp.status === 401) {
                 App.user = null;
                 App.navigate('#/login');
-                throw new Error('Not authenticated');
+                throw new Error('请先登录');
             }
-            if (!resp.ok) throw new Error(data.error || 'Request failed');
+            if (!resp.ok) throw new Error(data.error || '请求失败');
             return data;
         } catch (e) {
             if (e && e.name === 'AbortError') throw new Error('请求超时');

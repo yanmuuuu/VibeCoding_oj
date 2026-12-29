@@ -285,7 +285,7 @@ void register_admin_routes(httplib::Server& svr) {
         if (!check || mysql_num_rows(check) == 0) {
             if (check) mysql_free_result(check);
             res.status = 404;
-            res.set_content("{\"error\":\"Question not found\"}", "application/json");
+            res.set_content("{\"error\":\"题目不存在\"}", "application/json");
             return;
         }
         mysql_free_result(check);
@@ -367,7 +367,7 @@ void register_admin_routes(httplib::Server& svr) {
         db->query("DELETE FROM questions WHERE id=" + std::to_string(qid));
         if (db->affected_rows() == 0) {
             res.status = 404;
-            res.set_content("{\"error\":\"Question not found\"}", "application/json");
+            res.set_content("{\"error\":\"题目不存在\"}", "application/json");
             return;
         }
         LOG_INFO("Admin: question #" + std::to_string(qid) + " deleted");
@@ -418,7 +418,7 @@ void register_admin_routes(httplib::Server& svr) {
         if (!result || mysql_num_rows(result) == 0) {
             if (result) mysql_free_result(result);
             res.status = 404;
-            res.set_content("{\"error\":\"Question not found\"}", "application/json");
+            res.set_content("{\"error\":\"题目不存在\"}", "application/json");
             return;
         }
 

@@ -48,7 +48,7 @@ void register_auth_routes(httplib::Server& svr) {
         try {
             if (req.body.empty()) {
                 res.status = 400;
-                res.set_content("{\"error\":\"Request body is empty\"}", "application/json");
+                res.set_content("{\"error\":\"请求体不能为空\"}", "application/json");
                 return;
             }
             std::string username = extract_json_string(req.body, "username");
@@ -108,7 +108,7 @@ void register_auth_routes(httplib::Server& svr) {
                     res.set_content("{\"error\":\"用户名已存在\"}", "application/json");
                 } else {
                     res.status = 500;
-                    res.set_content("{\"error\":\"" + json_escape(err) + "\"}", "application/json");
+                    res.set_content("{\"error\":\"服务器内部错误\"}", "application/json");
                 }
                 return;
             }
@@ -118,7 +118,7 @@ void register_auth_routes(httplib::Server& svr) {
             res.set_content("{\"ok\":true}", "application/json");
         } catch (const std::exception& e) {
             res.status = 500;
-            res.set_content("{\"error\":\"" + json_escape(std::string(e.what())) + "\"}", "application/json");
+            res.set_content("{\"error\":\"服务器内部错误\"}", "application/json");
         } catch (...) {
             res.status = 500;
             res.set_content("{\"error\":\"服务器内部错误\"}", "application/json");
@@ -129,7 +129,7 @@ void register_auth_routes(httplib::Server& svr) {
         try {
             if (req.body.empty()) {
                 res.status = 400;
-                res.set_content("{\"error\":\"Request body is empty\"}", "application/json");
+                res.set_content("{\"error\":\"请求体不能为空\"}", "application/json");
                 return;
             }
             std::string username = extract_json_string(req.body, "username");
@@ -188,7 +188,7 @@ void register_auth_routes(httplib::Server& svr) {
             res.set_content(resp, "application/json");
         } catch (const std::exception& e) {
             res.status = 500;
-            res.set_content("{\"error\":\"" + json_escape(std::string(e.what())) + "\"}", "application/json");
+            res.set_content("{\"error\":\"服务器内部错误\"}", "application/json");
         } catch (...) {
             res.status = 500;
             res.set_content("{\"error\":\"服务器内部错误\"}", "application/json");
@@ -224,7 +224,7 @@ void register_auth_routes(httplib::Server& svr) {
             LOG_INFO("User logout: " + user.username + " (id=" + std::to_string(user.id) + ")");
         } catch (const std::exception& e) {
             res.status = 500;
-            res.set_content("{\"error\":\"" + json_escape(std::string(e.what())) + "\"}", "application/json");
+            res.set_content("{\"error\":\"服务器内部错误\"}", "application/json");
         } catch (...) {
             res.status = 500;
             res.set_content("{\"error\":\"服务器内部错误\"}", "application/json");

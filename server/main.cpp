@@ -127,11 +127,11 @@ int main() {
         // Only set content if handler didn't already set it
         if (res.body.empty()) {
             if (res.status == 404) {
-                res.set_content(R"({"error":"Not Found"})", "application/json");
+                res.set_content(R"({"error":"接口不存在"})", "application/json");
             } else if (res.status >= 500) {
-                res.set_content(R"({"error":"Internal Server Error"})", "application/json");
+                res.set_content(R"({"error":"服务器内部错误"})", "application/json");
             } else {
-                res.set_content(R"({"error":"Request failed"})", "application/json");
+                res.set_content(R"({"error":"请求失败"})", "application/json");
             }
         }
     });
@@ -164,7 +164,7 @@ int main() {
         auto reply = agent.Get(path.c_str(), headers);
         res.status = reply ? reply->status : 503;
         res.set_header("Cache-Control", "no-store");
-        res.set_content(reply ? reply->body : R"({"error":"Agent unavailable"})",
+        res.set_content(reply ? reply->body : R"({"error":"助手暂不可用"})",
                         "application/json");
     });
 

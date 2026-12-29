@@ -189,7 +189,7 @@ void register_problem_routes(httplib::Server& svr) {
         if (!result || mysql_num_rows(result) == 0) {
             if (result) mysql_free_result(result);
             res.status = 404;
-            res.set_content("{\"error\":\"Problem not found\"}", "application/json");
+            res.set_content("{\"error\":\"题目不存在\"}", "application/json");
             return;
         }
 

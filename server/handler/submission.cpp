@@ -91,7 +91,7 @@ void register_submission_routes(httplib::Server& svr) {
         if (!result || mysql_num_rows(result) == 0) {
             if (result) mysql_free_result(result);
             res.status = 404;
-            res.set_content("{\"error\":\"Submission not found\"}", "application/json");
+            res.set_content("{\"error\":\"提交记录不存在\"}", "application/json");
             return;
         }
 
@@ -102,7 +102,7 @@ void register_submission_routes(httplib::Server& svr) {
         if (owner_id != user.id && !user.is_admin) {
             mysql_free_result(result);
             res.status = 403;
-            res.set_content("{\"error\":\"Forbidden\"}", "application/json");
+            res.set_content("{\"error\":\"无权查看此提交\"}", "application/json");
             LOG_WARNING("User " + user.username + " (id=" + std::to_string(user.id) + ") attempted to access submission #" + std::to_string(id) + " owned by user " + std::to_string(owner_id));
             return;
         }
