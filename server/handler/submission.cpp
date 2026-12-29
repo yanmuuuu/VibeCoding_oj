@@ -1,4 +1,4 @@
-#include <httplib.h>
+#include "../middleware/guard.hpp"
 #include "../db/pool.hpp"
 #include "../middleware/auth.hpp"
 #include "../judge/engine.hpp"
@@ -11,7 +11,7 @@
 extern JudgeEngine* g_judge;
 
 void register_submission_routes(httplib::Server& svr) {
-    svr.Post("/api/submit", [](const httplib::Request& req, httplib::Response& res) {
+    svr.Post("/api/submit", guarded([](const httplib::Request& req, httplib::Response& res) {
         AuthUser user = authenticate(req);
         if (!user.valid) {
             res.status = 401;
@@ -69,9 +69,9 @@ void register_submission_routes(httplib::Server& svr) {
         LOG_INFO("Submission #" + std::to_string(sub_id) + " by user " + user.username + " (id=" + std::to_string(user.id) + ") for question " + std::to_string(question_id) + (run_all_tests ? " [run_all]" : ""));
 
         res.set_content("{\"ok\":true,\"submission_id\":" + std::to_string(sub_id) + "}", "application/json");
-    });
+    }));
 
-    svr.Get(R"(/api/submissions/(\d+))", [](const httplib::Request& req, httplib::Response& res) {
+    svr.Get(R"(/api/submissions/(\d+))", guarded([](const httplib::Request& req, httplib::Response& res) {
         AuthUser user = authenticate(req);
         if (!user.valid) {
             res.status = 401;
@@ -140,5 +140,5 @@ void register_submission_routes(httplib::Server& svr) {
              << "}";
         mysql_free_result(result);
         res.set_content(json.str(), "application/json");
-    });
+    }));
 }

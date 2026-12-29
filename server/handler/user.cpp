@@ -1,11 +1,11 @@
-#include <httplib.h>
+#include "../middleware/guard.hpp"
 #include "../db/pool.hpp"
 #include "../middleware/auth.hpp"
 #include "../util/json_extract.hpp"
 #include <sstream>
 
 void register_user_routes(httplib::Server& svr) {
-    svr.Get("/api/user/profile", [](const httplib::Request& req, httplib::Response& res) {
+    svr.Get("/api/user/profile", guarded([](const httplib::Request& req, httplib::Response& res) {
         AuthUser user = authenticate(req);
         if (!user.valid) {
             res.status = 401;
@@ -35,9 +35,9 @@ void register_user_routes(httplib::Server& svr) {
                         ",\"background_url\":" + bg_url +
                         ",\"avatar_url\":" + av_url + "}",
                         "application/json");
-    });
+    }));
 
-    svr.Get("/api/user/submissions", [](const httplib::Request& req, httplib::Response& res) {
+    svr.Get("/api/user/submissions", guarded([](const httplib::Request& req, httplib::Response& res) {
         AuthUser user = authenticate(req);
         if (!user.valid) {
             res.status = 401;
@@ -84,9 +84,9 @@ void register_user_routes(httplib::Server& svr) {
         json << "]";
         mysql_free_result(result);
         res.set_content(json.str(), "application/json");
-    });
+    }));
 
-    svr.Get(R"(/api/user/ac-code/(\d+))", [](const httplib::Request& req, httplib::Response& res) {
+    svr.Get(R"(/api/user/ac-code/(\d+))", guarded([](const httplib::Request& req, httplib::Response& res) {
         AuthUser user = authenticate(req);
         if (!user.valid) {
             res.status = 401;
@@ -110,9 +110,9 @@ void register_user_routes(httplib::Server& svr) {
         }
         if (result) mysql_free_result(result);
         res.set_content(json.str(), "application/json");
-    });
+    }));
 
-    svr.Get(R"(/api/user/ac-codes/(\d+))", [](const httplib::Request& req, httplib::Response& res) {
+    svr.Get(R"(/api/user/ac-codes/(\d+))", guarded([](const httplib::Request& req, httplib::Response& res) {
         AuthUser user = authenticate(req);
         if (!user.valid) {
             res.status = 401;
@@ -145,9 +145,9 @@ void register_user_routes(httplib::Server& svr) {
         json << "]";
         if (result) mysql_free_result(result);
         res.set_content(json.str(), "application/json");
-    });
+    }));
 
-    svr.Get("/api/user/problem-status", [](const httplib::Request& req, httplib::Response& res) {
+    svr.Get("/api/user/problem-status", guarded([](const httplib::Request& req, httplib::Response& res) {
         AuthUser user = authenticate(req);
         if (!user.valid) {
             res.status = 401;
@@ -184,9 +184,9 @@ void register_user_routes(httplib::Server& svr) {
         json << "]";
         if (result) mysql_free_result(result);
         res.set_content(json.str(), "application/json");
-    });
+    }));
 
-    svr.Get("/api/user/progress", [](const httplib::Request& req, httplib::Response& res) {
+    svr.Get("/api/user/progress", guarded([](const httplib::Request& req, httplib::Response& res) {
         AuthUser user = authenticate(req);
         if (!user.valid) {
             res.status = 401;
@@ -255,5 +255,5 @@ void register_user_routes(httplib::Server& svr) {
 
         json << "]}";
         res.set_content(json.str(), "application/json");
-    });
+    }));
 }

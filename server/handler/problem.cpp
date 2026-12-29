@@ -1,11 +1,11 @@
-#include <httplib.h>
+#include "../middleware/guard.hpp"
 #include "../db/pool.hpp"
 #include "../middleware/auth.hpp"
 #include "../util/json_extract.hpp"
 #include <sstream>
 
 void register_problem_routes(httplib::Server& svr) {
-    svr.Get("/api/problems", [](const httplib::Request& req, httplib::Response& res) {
+    svr.Get("/api/problems", guarded([](const httplib::Request& req, httplib::Response& res) {
         AuthUser user = authenticate(req);
         if (!user.valid) {
             res.status = 401;
@@ -50,9 +50,9 @@ void register_problem_routes(httplib::Server& svr) {
         json += "]";
         if (result) mysql_free_result(result);
         res.set_content(json, "application/json");
-    });
+    }));
 
-    svr.Get("/api/problem-sets", [](const httplib::Request& req, httplib::Response& res) {
+    svr.Get("/api/problem-sets", guarded([](const httplib::Request& req, httplib::Response& res) {
         AuthUser user = authenticate(req);
         if (!user.valid) {
             res.status = 401;
@@ -89,9 +89,9 @@ void register_problem_routes(httplib::Server& svr) {
         }
         json << "]";
         res.set_content(json.str(), "application/json");
-    });
+    }));
 
-    svr.Get(R"(/api/problem-sets/([A-Za-z0-9_-]+))", [](const httplib::Request& req, httplib::Response& res) {
+    svr.Get(R"(/api/problem-sets/([A-Za-z0-9_-]+))", guarded([](const httplib::Request& req, httplib::Response& res) {
         AuthUser user = authenticate(req);
         if (!user.valid) {
             res.status = 401;
@@ -162,9 +162,9 @@ void register_problem_routes(httplib::Server& svr) {
         if (result) mysql_free_result(result);
         json << "]}";
         res.set_content(json.str(), "application/json");
-    });
+    }));
 
-    svr.Get(R"(/api/problems/(\d+))", [](const httplib::Request& req, httplib::Response& res) {
+    svr.Get(R"(/api/problems/(\d+))", guarded([](const httplib::Request& req, httplib::Response& res) {
         AuthUser user = authenticate(req);
         if (!user.valid) {
             res.status = 401;
@@ -230,5 +230,5 @@ void register_problem_routes(httplib::Server& svr) {
                            ",\"acceptance_rate\":" + std::to_string(rate) + "}";
         mysql_free_result(result);
         res.set_content(json, "application/json");
-    });
+    }));
 }
