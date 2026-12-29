@@ -48,5 +48,31 @@ def errors():
     print("API errors OK")
 
 
+def sets():
+    me, other = account(), account()
+    path = 'problem-sets'
+    data = dict(title='练习 <A>', question_ids='1,2')
+    client()(path, data, 401)
+    for ids in ['', '1,1', '1,999999', '1,2x']:
+        me(path, dict(data, question_ids=ids), 400)
+    assert len(me(path)) == 4
+    url = path + '/' + me(path, data)['id']
+    assert me(path)[-1]['total_count'] == 2
+    assert len(other(path)) == 4
+    other(url, status=404)
+    other(url, data, 404, 'PUT')
+    other(url, None, 404, 'DELETE')
+    me(url, dict(data, question_ids='999999'), 400, 'PUT')
+    assert len(me(url)['problems']) == 2
+    me(url, dict(title='修改', question_ids='2'), method='PUT')
+    result = me(url)
+    assert result['title'] == '修改' and [p['id'] for p in result['problems']] == [2]
+    me(url, method='DELETE')
+    me(url, status=404)
+    assert len(me(path)) == 4
+    print('Private sets OK')
+
+
 if __name__ == "__main__":
     errors()
+    sets()

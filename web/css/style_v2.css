@@ -2372,3 +2372,15 @@ body.lc-white .assistant-note { color: #8c8c8c; text-shadow: none; }
         background: rgba(0,0,0,0.35);
     }
 }
+
+.set-form { display:grid; gap:12px; margin:16px 0; max-width:620px; }
+.set-form input:not([type=checkbox]) {
+    width:100%; padding:10px; border-radius:8px; border:1px solid #8994a5;
+    color:inherit; background:transparent; box-sizing:border-box;
+}
+.set-options { max-height:36vh; overflow:auto; }
+.set-options label:not([hidden]) { display:block; padding:8px; cursor:pointer; }
+.set-options label:hover { background:rgba(128,145,170,.15); }
+.set-options input { width:auto; margin-right:6px; }
+.set-card-title { overflow-wrap:anywhere; }
+#new-set, #edit-set { margin-bottom:16px; }

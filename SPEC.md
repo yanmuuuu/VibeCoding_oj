@@ -157,7 +157,7 @@ find web/js -name '*.js' -exec node --check {} \;
 ## 3. 后续功能
 
 - 多语言判题（Java、Python 等）
-- 自定义题单
+- [x] 私人题单（Phase 37），支持创建、编辑、删除和 AC 进度。
 
 ## 3.1 生产部署
 

@@ -87,6 +87,22 @@ void register_problem_routes(httplib::Server& svr) {
                  << ",\"solved_count\":" << (row && row[1] ? row[1] : "0") << "}";
             if (result) mysql_free_result(result);
         }
+        auto uid = std::to_string(user.id);
+        db->query("SELECT p.id,p.title,COUNT(q.id),COUNT(DISTINCT a.question_id) "
+                  "FROM problem_sets p LEFT JOIN problem_set_items i ON i.set_id=p.id "
+                  "LEFT JOIN questions q ON q.id=i.question_id AND q.is_visible=1 "
+                  "LEFT JOIN (SELECT DISTINCT question_id FROM submissions WHERE status='AC' AND user_id=" +
+                  uid + ") a ON a.question_id=q.id WHERE p.user_id=" + uid +
+                  " GROUP BY p.id ORDER BY p.id DESC");
+        MYSQL_RES* custom = db->store_result();
+        while (custom) {
+            auto row = mysql_fetch_row(custom);
+            if (!row) break;
+            json << ",{\"id\":\"mine-" << row[0] << "\",\"title\":\"" << json_escape(row[1])
+                 << "\",\"description\":\"仅自己可见\",\"total_count\":" << row[2]
+                 << ",\"solved_count\":" << row[3] << "}";
+        }
+        if (custom) mysql_free_result(custom);
         json << "]";
         res.set_content(json.str(), "application/json");
     }));
@@ -99,6 +115,8 @@ void register_problem_routes(httplib::Server& svr) {
             return;
         }
 
+        auto db = g_db->acquire();
+        std::string custom_filter;
         std::string set_id = req.matches[1];
         std::string title = "全部题目训练";
         std::string description = "按题号顺序完成整站题库";
@@ -115,14 +133,26 @@ void register_problem_routes(httplib::Server& svr) {
             title = "挑战训练";
             description = "高难题集中突破";
             difficulty = "困难";
+        } else if (std::regex_match(set_id, std::regex("mine-[1-9][0-9]{0,9}"))) {
+            auto id = set_id.substr(5);
+            db->query("SELECT title FROM problem_sets WHERE id=" + id + " AND user_id=" + std::to_string(user.id));
+            std::unique_ptr<MYSQL_RES, decltype(&mysql_free_result)> rows(db->store_result(), mysql_free_result);
+            auto row = rows ? mysql_fetch_row(rows.get()) : nullptr;
+            if (!row) {
+                res.status = 404;
+                res.set_content(R"({"error":"题单不存在"})", "application/json");
+                return;
+            }
+            title = row[0];
+            description = "仅自己可见";
+            custom_filter = " AND q.id IN (SELECT question_id FROM problem_set_items WHERE set_id=" + id + ")";
         } else if (set_id != "all") {
             res.status = 404;
             res.set_content("{\"error\":\"题单不存在\"}", "application/json");
             return;
         }
 
-        auto db = g_db->acquire();
-        std::string filter = difficulty.empty() ? "" : " AND q.difficulty='" + db->escape(difficulty) + "'";
+        std::string filter = difficulty.empty() ? custom_filter : " AND q.difficulty='" + db->escape(difficulty) + "'";
         db->query("SELECT q.id, q.display_index, q.title, q.difficulty, q.time_limit, q.memory_limit, "
                   "COUNT(s.id) AS submit_count, "
                   "SUM(CASE WHEN s.status='AC' THEN 1 ELSE 0 END) AS accepted_count, "

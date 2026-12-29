@@ -29,6 +29,7 @@ static void signal_handler(int sig) {
 }
 
 void register_auth_routes(httplib::Server& svr);
+void register_set_routes(httplib::Server& svr);
 void register_problem_routes(httplib::Server& svr);
 void register_submission_routes(httplib::Server& svr);
 void register_user_routes(httplib::Server& svr);
@@ -138,6 +139,7 @@ int main() {
 
     register_auth_routes(svr);
     register_problem_routes(svr);
+    register_set_routes(svr);
     register_submission_routes(svr);
     register_user_routes(svr);
     register_admin_routes(svr);
