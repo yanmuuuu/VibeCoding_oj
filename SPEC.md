@@ -13,7 +13,9 @@
 
 ### 回归记录
 
-A 至 D 依次对应 `9fd916c`、`e2db9ab`、`388be94`、`1b87269`。助手测试 35 项通过，前端 JS 语法检查通过。Chrome 在 390 和 1280 像素宽度下通过会话、SSE 和路由检查。模型、存储与浏览器接口使用测试替身，未验证生产代理和真实模型延迟。
+A 至 D 依次对应 `9fd916c`、`e2db9ab`、`388be94`、`1b87269`。助手测试 35 项通过，前端 JS 语法检查通过。Chrome 在 390 和 1280 像素宽度下通过会话、SSE 和路由检查。该轮模型、存储与浏览器接口使用测试替身。
+
+Phase 38 补测通过助手 40 项测试和浏览器回归。云服务器经 HTTPS、生产 Nginx 和真实模型发起一次算法问答，收到 231 个 delta 和 done。首段约 8.94 秒，结束约 10.31 秒。此为镜像构建期间从服务器本机发起的单次测量，不代表外网用户的常态延迟。
 
 安装助手测试依赖后，在仓库根目录用同一 Python 环境执行以下命令。浏览器测试另需本机 Chrome 和 Playwright。
 
@@ -290,6 +292,7 @@ CREATE TABLE submissions (
     user_id         INT          NOT NULL,
     question_id     INT          NOT NULL,
     code            TEXT         NOT NULL,
+    language        ENUM('cpp','python','java') NOT NULL DEFAULT 'cpp',
     status          ENUM('PENDING','COMPILING','RUNNING','AC','WA','TLE','MLE','RE','CE','SE') NOT NULL DEFAULT 'PENDING',
     compile_error   TEXT,
     total_time      INT,
@@ -482,18 +485,22 @@ CREATE TABLE messages (
 | POST | `/api/login` | 登录 | 无 |
 | POST | `/api/logout` | 退出 | 需要 |
 
-### 6.2 题目（公开）
+### 6.2 公开题目与私人题单
 
 | 方法 | 路径 | 说明 | 鉴权 |
 |---|---|---|---|
 | GET | `/api/problems` | 题目列表（仅 is_visible=1） | 需要 |
 | GET | `/api/problems/:id` | 题目详情 | 需要 |
+| GET | `/api/problem-sets` | 内置和本人题单列表，含进度 | 需要 |
+| GET | `/api/problem-sets/:id` | 仅返回公开题 | 需要 |
+| POST | `/api/problem-sets` | 创建私人题单，参数见 Phase 37 | 需要 |
+| PUT / DELETE | `/api/problem-sets/mine-:id` | 替换名称及题目，或删除题单 | 本人 |
 
 ### 6.3 提交与结果
 
 | 方法 | 路径 | 说明 | 鉴权 |
 |---|---|---|---|
-| POST | `/api/submit` | 提交代码（body: {question_id, code}） | 需要 |
+| POST | `/api/submit` | 提交代码（question_id、code、可选 language 和 run_all），详见 Phase 38 | 需要 |
 | GET | `/api/submissions/:id` | 获取单次提交详情（每题点状态/耗时/内存，不含输入输出） | 需要 |
 
 ### 6.4 用户中心
@@ -503,8 +510,8 @@ CREATE TABLE messages (
 | GET | `/api/user/submissions` | 我的提交历史（分页） | 需要 |
 | GET | `/api/user/problem-status` | 每题汇总提交状态（id, title, difficulty, solved, attempt_count） | 需要 |
 | GET | `/api/user/profile` | 当前用户信息（含 avatar_url） | 需要 |
-| GET | `/api/user/ac-code/:question_id` | 获取用户在某题下最新 AC 提交的代码（返回 {found, code}） | 需要 |
-| GET | `/api/user/ac-codes/:question_id` | 获取用户在某题下所有 AC 提交的代码列表（返回 [{id, code, total_time, total_memory, created_at}]，按提交时间倒序） | 需要 |
+| GET | `/api/user/ac-code/:question_id` | 获取用户在某题下最新 AC 提交的代码（找到时返回 {found, code, language}） | 需要 |
+| GET | `/api/user/ac-codes/:question_id` | 获取用户在某题下所有 AC 提交的代码列表（返回 [{id, code, language, total_time, total_memory, created_at}]，按提交时间倒序） | 需要 |
 | POST | `/api/user/avatar/upload` | 上传自定义头像（multipart form，field: avatar），裁剪后提交（1:1 正方形） | 需要 |
 | DELETE | `/api/user/avatar` | 删除自定义头像 → 重新随机分配一个系统默认头像 | 需要 |
 | GET | `/api/user/proposals` | 我的录题申请列表（含状态、审核说明、关联题号） | 需要 |
@@ -641,7 +648,7 @@ CREATE TABLE messages (
 用户提交代码 (POST /api/submit)
         │
         ▼
-  ┌─ 写入 submissons 表 (status=PENDING) ─┐
+  ┌─ 写入 submissions 表 (status=PENDING) ─┐
   │                                         │
   ▼                                         │
   投递到线程池 Worker                         │
@@ -649,8 +656,8 @@ CREATE TABLE messages (
         ▼                                    │
   ┌──────────────────────────────┐           │
   │ 1. 编译阶段 (COMPILING)        │           │
-  │  - 写临时文件 /tmp/oj_xxx.cpp  │           │
-  │  - g++ -O2 -std=c++17          │           │
+  │  - 创建独立工作目录和源文件  │           │
+  │  - g++ / javac / Python 语法检查 │           │
   │  - 限制: 编译超时 10s          │           │
   │  - 限制: 二进制大小 ≤ 50MB    │           │
   │  - 失败 → 更新 status=CE       │           │
@@ -664,13 +671,13 @@ CREATE TABLE messages (
 │    - fork() 子进程             │           │
 │    - setrlimit:                │           │
 │      · RLIMIT_CPU = time_limit│           │
-│      · RLIMIT_AS  = mem_limit │           │
+│      · AS 限制，JVM 另检 RSS │           │
 │      · RLIMIT_CORE = 0        │           │
-│      · RLIMIT_NPROC = 1       │           │
+│      · NPROC 1，JVM 160       │           │
 │      · RLIMIT_FSIZE = 10MB    │           │
 │    - dup2 stdin → input_data   │           │
 │    - dup2 stdout → output_buf │           │
-│    - exec(binary)              │           │
+│    - 执行目标程序或解释器              │           │
 │    - wait4 (WNOHANG 轮询 +      │           │
 │      墙钟超时 time_limit+2s,    │           │
 │      超时则 SIGKILL)            │           │
@@ -1604,7 +1611,7 @@ cp deploy/config.example.env deploy/local.env
 ```bash
 sudo mysql < server/db/schema.sql
 sudo mysql vibeoj < server/db/migrate_phase34.sql
-sudo mysql vibeoj < server/db/seed.sql  # 可选，仅空库示例
+sudo mysql --default-character-set=utf8mb4 vibeoj < server/db/seed.sql  # 可选，仅空库示例
 ```
 
 为主服务准备与 `deploy/local.env` 中主机、用户名和密码匹配的 MySQL 账号，授予 `vibeoj.*` 的 SELECT、INSERT、UPDATE、DELETE 权限。执行 `make -j1 && make run-local`，按模板访问 http://127.0.0.1:8081 。生产配置与本地配置分开保存。

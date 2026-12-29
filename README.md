@@ -156,7 +156,17 @@ g++ -std=c++17 test/pool_stress.cpp server/db/pool.cpp -lmysqlclient -pthread -o
 (set -a; source deploy/local.env; /tmp/vibeoj-pool-test)
 ```
 
+**判题及题单回归**会创建账号和提交，仅用于隔离测试库。先用 UTF-8 导入 schema.sql、migrate_phase34.sql 和 seed.sql，在 127.0.0.1:8081 启动测试实例。浏览器测试使用安装了 Playwright 和 Chrome 的电脑，通过 SSH 将本地 18081 转发到测试机的 127.0.0.1:8081。
+
+```bash
+g++ -std=c++17 -Iserver/include test/guard.cpp -pthread -o /tmp/mio-guard && /tmp/mio-guard
+python3 test/platform_api.py       # 在测试服务器运行
+python test/platform_browser.py   # 在浏览器所在电脑运行
+```
+
 连接池测试使用测试环境的 MySQL，检查满池等待、会话过期后重连和 16 个线程共 800 次只读查询。上线前另用临时账号并发访问题库、题单、公告，核对状态码、延迟与 MySQL 的 `Threads_connected`。多实例部署时应累加各实例上限，并为其他应用和管理连接留出余量。
+
+线上助手回归请使用专用测试账号，通过 HTTPS 发送真实问答，检查响应类型为 `text/event-stream`，首段正文在 `done` 之前到达。将已鉴权客户端实时输出的 SSE 正文管道传给 `python3 test/sse_timing.py`，可统计从脚本启动到首段、末段和结束事件的时间。请关闭客户端输出缓冲，离线回放只能验证事件顺序，不能测出网络延迟。脚本无需接收登录信息。
 
 修改源码后重新构建对应镜像，修改环境文件后用 Compose 的 `up -d` 应用配置。检查 `/api/agent/health` 并实际发起推荐与追问。健康检查只覆盖数据库和 Milvus，不验证外部模型余额。新 Nginx 模板直接代理历史接口，旧配置可经主服务转发两个只读历史路由。模型密钥只放在私有的 `agent/.env` 中。
 
