@@ -13,26 +13,24 @@ JudgeEngine::JudgeEngine(size_t workers) : pool_(workers) {}
 
 JudgeEngine::~JudgeEngine() {}
 
-    // Submit to judge engine
-    void JudgeEngine::submit(int submission_id, const std::string& code, int question_id,
-                             int time_limit, int memory_limit, bool run_all_tests) {
-        LOG_INFO("Judge enqueued: submission #" + std::to_string(submission_id) + " question #" + std::to_string(question_id));
-        pool_.enqueue([this, submission_id, code, question_id, time_limit, memory_limit, run_all_tests] {
-            try {
-                process(submission_id, code, question_id, time_limit, memory_limit, run_all_tests);
-            } catch (const std::exception& e) {
-                mark_system_error(submission_id, e.what());
-            } catch (...) {
-                mark_system_error(submission_id, "unknown judge exception");
-            }
-        });
-    }
+void JudgeEngine::submit(int submission_id, const std::string& code, int question_id,
+                         int time_limit, int memory_limit, bool run_all_tests, const std::string& language) {
+    LOG_INFO("Judge enqueued: submission #" + std::to_string(submission_id) + " question #" + std::to_string(question_id));
+    pool_.enqueue([this, submission_id, code, question_id, time_limit, memory_limit, run_all_tests, language] {
+        try {
+            process(submission_id, code, question_id, time_limit, memory_limit, run_all_tests, language);
+        } catch (const std::exception& e) {
+            mark_system_error(submission_id, e.what());
+        } catch (...) {
+            mark_system_error(submission_id, "unknown judge exception");
+        }
+    });
+}
 
 void JudgeEngine::mark_system_error(int submission_id, const std::string& message) {
     try {
         auto db = g_db->acquire();
-        db->query("UPDATE submissions SET status='SE', compile_error='" + db->escape(message) +
-                  "' WHERE id=" + std::to_string(submission_id) +
+        db->query("UPDATE submissions SET status='SE', compile_error='判题服务异常，请稍后重试' WHERE id=" + std::to_string(submission_id) +
                   " AND status IN ('PENDING','COMPILING','RUNNING')");
     } catch (...) {
         // The worker must stay alive even if the database is temporarily unavailable.
@@ -41,13 +39,13 @@ void JudgeEngine::mark_system_error(int submission_id, const std::string& messag
 }
 
 void JudgeEngine::process(int submission_id, const std::string& code, int question_id,
-                          int time_limit, int memory_limit, bool run_all_tests) {
+                          int time_limit, int memory_limit, bool run_all_tests, const std::string& language) {
     {
         auto db = g_db->acquire();
         db->query("UPDATE submissions SET status='COMPILING' WHERE id=" + std::to_string(submission_id));
     }
 
-    CompileResult comp = compile_code(code, g_config.tmp_dir, g_config.compile_timeout);
+    CompileResult comp = compile_code(code, g_config.tmp_dir, g_config.compile_timeout, language);
     if (!comp.success) {
         auto db = g_db->acquire();
         std::string err = db->escape(comp.error);
@@ -57,9 +55,8 @@ void JudgeEngine::process(int submission_id, const std::string& code, int questi
     }
 
     if (g_config.max_binary_size > 0 && comp.binary_size > g_config.max_binary_size) {
-        unlink(comp.binary_path.c_str());
         auto db = g_db->acquire();
-        db->query("UPDATE submissions SET status='CE', compile_error='Binary exceeds size limit (" +
+        db->query("UPDATE submissions SET status='CE', compile_error='编译产物超过大小限制 (" +
                   std::to_string(g_config.max_binary_size) + " bytes)', total_count=0, passed_count=0 WHERE id=" +
                   std::to_string(submission_id));
         LOG_WARNING("Submission #" + std::to_string(submission_id) + " binary too large: " +
@@ -75,7 +72,6 @@ void JudgeEngine::process(int submission_id, const std::string& code, int questi
                   std::to_string(question_id) + " ORDER BY order_index ASC");
         MYSQL_RES* res = db->store_result();
         if (!res) {
-            unlink(comp.binary_path.c_str());
             db->query("UPDATE submissions SET status='SE' WHERE id=" + std::to_string(submission_id));
             return;
         }
@@ -92,7 +88,6 @@ void JudgeEngine::process(int submission_id, const std::string& code, int questi
         mysql_free_result(res);
 
         if (test_cases.empty()) {
-            unlink(comp.binary_path.c_str());
             db->query("UPDATE submissions SET status='SE' WHERE id=" + std::to_string(submission_id));
             LOG_ERROR("Submission #" + std::to_string(submission_id) + " SE: no test cases for question #" + std::to_string(question_id));
             return;
@@ -110,7 +105,7 @@ void JudgeEngine::process(int submission_id, const std::string& code, int questi
     int max_mem = 0;
 
     for (const auto& tc : test_cases) {
-        RunResult rr = run_single(comp.binary_path, tc, time_limit, memory_limit);
+        RunResult rr = run_single(comp.binary_path, tc, time_limit, memory_limit, language);
         results.push_back(rr);
 
         if (rr.status != "AC" && final_status == "AC") {
@@ -122,9 +117,6 @@ void JudgeEngine::process(int submission_id, const std::string& code, int questi
 
         if (rr.status != "AC" && !run_all_tests) break; // Fast-fail unless user requests full feedback.
     }
-
-    // Clean up binary
-    unlink(comp.binary_path.c_str());
 
     // Build detail JSON
     std::ostringstream json;

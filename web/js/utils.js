@@ -288,3 +288,7 @@ function nextTestCaseOrderIndex(testCases) {
     if (!testCases || !testCases.length) return 0;
     return Math.max.apply(null, testCases.map(function(t) { return t.order_index; })) + 1;
 }
+
+function languageName(value) {
+    return value === 'java' ? 'Java 17' : value === 'python' ? 'Python 3' : 'C++17';
+}

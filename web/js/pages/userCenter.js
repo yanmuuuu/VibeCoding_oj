@@ -182,7 +182,7 @@ async function renderUserCenter(main) {
                 const color = getStatusColor(s.status);
                 const statusText = getStatusText(s.status);
                 const row = el('tr', {className:'clickable'},
-                    el('td', {}, escapeHtml(s.title)),
+                    el('td', {}, escapeHtml(s.title) + ' · ' + languageName(s.language)),
                     el('td', {innerHTML: difficultyBadge(s.difficulty)}),
                     el('td', {innerHTML: `<span style="color:${color};font-weight:bold;">${s.status}</span> ${statusText}`}),
                     el('td', {textContent: s.total_time + 'ms/' + s.total_memory + 'KB'}),

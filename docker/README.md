@@ -10,6 +10,19 @@
 - 为容器 UID 1001 准备可写的 logs、web/avatars 和 web/backgrounds。备份这些上传文件、私有配置、关系库以及停机状态下完整的 docker/milvus/volumes。严禁用 git clean -fdx 清理生产目录。
 - Milvus、MinIO、etcd 由统一项目管理，勿在子目录重复启动。仅启动向量库时使用下方命令并在 up 后的参数末尾追加 standalone。
 
+## 从旧版升级
+
+宿主内核需要启用 Landlock ABI 3 或更高版本，建议 Ubuntu 24.04。镜像安装 Python 3、OpenJDK 17 和 libseccomp。判题隔离初始化失败会返回 SE，不会关闭隔离后重新运行。
+
+先备份 MySQL。以下命令只新增题单表和提交语言列，可重复执行。请按实际库名和登录方式调整，生产环境不要重新执行 seed.sql。
+
+```sh
+sudo mysql --default-character-set=utf8mb4 vibeoj < server/db/migrate_phase37.sql
+sudo mysql --default-character-set=utf8mb4 vibeoj < server/db/migrate_phase38.sql
+```
+
+只更新 OJ 时，先保留当前镜像标签，完成构建并确认无进行中的提交后执行 `docker compose -f docker/compose.yaml up -d --no-deps --wait oj`。若检查失败，将保留的镜像重新标记为 `vibeoj-oj:latest` 并用 `--no-build --force-recreate` 重建 oj。保留新增表和列，旧版本写入时语言默认 cpp。
+
 ## 构建及更新
 
 ```sh

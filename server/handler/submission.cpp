@@ -22,8 +22,20 @@ void register_submission_routes(httplib::Server& svr) {
         auto body = req.body;
         int question_id = extract_json_int(body, "question_id");
         std::string code = extract_json_string(body, "code");
+        auto language = extract_json_string(body, "language");
+        if (language.empty() && body.find("\"language\"") == std::string::npos) language = "cpp";
+        if (language != "cpp" && language != "python" && language != "java") {
+            res.status = 400;
+            res.set_content(R"({"error":"不支持的提交语言"})", "application/json");
+            return;
+        }
         bool run_all_tests = extract_json_bool(body, "run_all");
 
+        if (code.size() > 65535) {
+            res.status = 400;
+            res.set_content(R"({"error":"代码不能超过 65535 字节"})", "application/json");
+            return;
+        }
         if (question_id <= 0 || code.empty()) {
             res.status = 400;
             res.set_content("{\"error\":\"请提供题目ID和代码\"}", "application/json");
@@ -57,14 +69,14 @@ void register_submission_routes(httplib::Server& svr) {
 
         // Insert submission
         std::string escaped_code = db->escape(code);
-        db->query("INSERT INTO submissions (user_id, question_id, code, status) VALUES (" +
+        db->query("INSERT INTO submissions (user_id, question_id, code, language, status) VALUES (" +
                   std::to_string(user.id) + ", " + std::to_string(question_id) +
-                  ", '" + escaped_code + "', 'PENDING')");
+                  ", '" + escaped_code + "', '" + language + "', 'PENDING')");
 
         int sub_id = db->last_insert_id();
 
         // Submit to judge engine
-        g_judge->submit(sub_id, code, question_id, time_limit, memory_limit, run_all_tests);
+        g_judge->submit(sub_id, code, question_id, time_limit, memory_limit, run_all_tests, language);
 
         LOG_INFO("Submission #" + std::to_string(sub_id) + " by user " + user.username + " (id=" + std::to_string(user.id) + ") for question " + std::to_string(question_id) + (run_all_tests ? " [run_all]" : ""));
 
@@ -83,7 +95,7 @@ void register_submission_routes(httplib::Server& svr) {
         auto db = g_db->acquire();
         db->query("SELECT s.id, s.user_id, s.question_id, s.code, s.status, "
                   "s.compile_error, s.total_time, s.total_memory, s.passed_count, "
-                  "s.total_count, s.detail_json, s.created_at, q.title "
+                  "s.total_count, s.detail_json, s.created_at, q.title, s.language "
                   "FROM submissions s JOIN questions q ON s.question_id = q.id "
                   "WHERE s.id=" + std::to_string(id));
 
@@ -107,26 +119,13 @@ void register_submission_routes(httplib::Server& svr) {
             return;
         }
 
-        auto esc = [](const char* s) -> std::string {
-            if (!s) return "";
-            std::string out;
-            for (const char* p = s; *p; ++p) {
-                switch (*p) {
-                    case '"': out += "\\\""; break;
-                    case '\\': out += "\\\\"; break;
-                    case '\n': out += "\\n"; break;
-                    case '\r': out += "\\r"; break;
-                    case '\t': out += "\\t"; break;
-                    default: out += *p;
-                }
-            }
-            return out;
-        };
+        auto esc = [](const char* value) { return json_escape(value ? value : ""); };
 
         std::ostringstream json;
         json << "{\"id\":" << (row[0] ? row[0] : "0")
              << ",\"user_id\":" << (row[1] ? row[1] : "0")
              << ",\"question_id\":" << (row[2] ? row[2] : "0")
+             << ",\"language\":\"" << row[13] << "\""
              << ",\"code\":\"" << esc(row[3]) << "\""
              << ",\"status\":\"" << (row[4] ? row[4] : "") << "\""
              << ",\"compile_error\":\"" << esc(row[5]) << "\""

@@ -3,7 +3,7 @@ ARG PYTHON_IMAGE=python:3.12-slim
 FROM ${UBUNTU_IMAGE} AS oj
 ARG APT_MIRROR
 RUN set -eu; if [ -n "$APT_MIRROR" ]; then sed -i -E "s#http://(archive|security).ubuntu.com/ubuntu/?#$APT_MIRROR#g" /etc/apt/sources.list.d/ubuntu.sources; fi; \
-    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends g++ make libmysqlclient-dev libssl-dev libargon2-dev libctemplate-dev zlib1g-dev curl ca-certificates && rm -rf /var/lib/apt/lists/*
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends g++ python3 openjdk-17-jdk-headless libseccomp-dev make libmysqlclient-dev libssl-dev libargon2-dev libctemplate-dev zlib1g-dev curl ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY Makefile ./
 COPY server/ server/

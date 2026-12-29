@@ -73,6 +73,46 @@ def sets():
     print('Private sets OK')
 
 
+def judge():
+    me = account()
+    me("submit", dict(question_id=1, code="x", language="ruby"), 400)
+    def check(lang, code, expected, **opts):
+        data = dict(question_id=1, code=code, **opts)
+        if lang:
+            data["language"] = lang
+        sid = me("submit", data)["submission_id"]
+        for _ in range(150):
+            time.sleep(.2)
+            result = me(f"submissions/{sid}")
+            if result["status"] not in ("PENDING", "COMPILING", "RUNNING"):
+                break
+        print(lang or "legacy", result["status"], result["passed_count"], flush=True)
+        assert result["status"] == expected, result
+        assert result["language"] == (lang or "cpp")
+        if opts.get("run_all"):
+            assert len(result["detail_json"]) == 10
+    check(None, "#include <iostream>\nint main(){int a,b;std::cin>>a>>b;std::cout<<a+b;}", "AC")
+    check("python", "print(sum(map(int,input().split())))", "AC")
+    check("java", """import java.util.Scanner;
+public class Main {
+    public static void main(String[] args) {
+        Scanner s = new Scanner(System.in);
+        System.out.println(s.nextInt()+s.nextInt());
+    }
+}""", "AC")
+    check("python", "print(0)", "WA", run_all=True)
+    check("java", "class Main { invalid }", "CE")
+    check("python", "if :", "CE")
+    check("cpp", "int main(){return 127;}", "RE")
+    check("python", "while True: pass", "TLE")
+    assert {v["language"] for v in me("user/ac-codes/1")} == {"cpp", "python", "java"}
+    assert len(me("user/submissions")) >= 8
+    me("problem-sets", dict(title="已通过", question_ids="1"))
+    assert me("problem-sets")[-1]["solved_count"] == 1
+    print("Judge OK")
+
+
 if __name__ == "__main__":
     errors()
     sets()
+    judge()

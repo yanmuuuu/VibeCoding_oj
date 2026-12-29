@@ -52,6 +52,7 @@ CREATE TABLE submissions (
     user_id         INT          NOT NULL,
     question_id     INT          NOT NULL,
     code            TEXT         NOT NULL,
+    language        ENUM('cpp','python','java') NOT NULL DEFAULT 'cpp',
     status          ENUM('PENDING','COMPILING','RUNNING','AC','WA','TLE','MLE','RE','CE','SE') NOT NULL DEFAULT 'PENDING',
     compile_error   TEXT,
     total_time      INT,

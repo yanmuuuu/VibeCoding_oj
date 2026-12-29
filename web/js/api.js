@@ -35,7 +35,7 @@ const API = {
     logout() { return this.post('/api/logout'); },
     getProblems() { return this.get('/api/problems'); },
     getProblem(id) { return this.get('/api/problems/' + id); },
-    submit(question_id, code, run_all) { return this.post('/api/submit', {question_id, code, run_all: !!run_all}); },
+    submit(question_id, code, run_all, language = 'cpp') { return this.post('/api/submit', {question_id, code, language, run_all: !!run_all}); },
     getSubmission(id) { return this.get('/api/submissions/' + id); },
     getUserProfile() { return this.get('/api/user/profile'); },
     getUserSubmissions(page) { return this.get('/api/user/submissions?page=' + (page||1)); },

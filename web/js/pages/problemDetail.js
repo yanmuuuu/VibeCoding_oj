@@ -97,7 +97,11 @@ async function renderProblemDetail(main) {
                 <div class="problem-right" id="problem-right">
                     <div class="editor-wrapper">
                         <div class="editor-toolbar">
-                            <h3>代码编辑器 (C++)</h3>
+                            <select id="code-language" class="editor-theme-select" aria-label="提交语言">
+                                <option value="cpp">C++17</option>
+                                <option value="python">Python 3</option>
+                                <option value="java">Java 17 (Main)</option>
+                            </select>
                             <select id="editor-theme" class="editor-theme-select" title="编辑器主题">
                                 <option value="ace/theme/chrome">浅色 Chrome</option>
                                 <option value="ace/theme/tomorrow">浅色 Tomorrow</option>
@@ -263,20 +267,30 @@ int main() {
         localStorage.setItem(themeKey, themeSelect.value);
     });
 
-    const storageKey = codeDraftStorageKey(id);
-    let saveTimeout = null;
-    let preAcCode = null;
-
-    const savedCode = localStorage.getItem(storageKey);
-    if (savedCode) {
-        editor.setValue(savedCode, -1);
+    const draftBase = codeDraftStorageKey(id);
+    const picker = $('#code-language');
+    const starter = {
+        cpp: editor.getValue(),
+        python: '# Python 3\n',
+        java: 'import java.util.*;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner in = new Scanner(System.in);\n    }\n}\n'
+    };
+    let language, storageKey, preAcCode = null;
+    function selectLanguage(next) {
+        if (language) localStorage.setItem(storageKey, editor.getValue());
+        language = Object.hasOwn(starter, next) ? next : 'cpp';
+        picker.value = language;
+        storageKey = draftBase + (language === 'cpp' ? '' : '_' + language);
+        localStorage.setItem(draftBase + '_language', language);
+        editor.session.setMode('ace/mode/' + (language === 'cpp' ? 'c_cpp' : language));
+        editor.setValue(localStorage.getItem(storageKey) ?? starter[language], -1);
+        editor.session.getUndoManager().reset();
+        preAcCode = null;
+        $('#undo-ac-btn').style.display = 'none';
     }
-
+    selectLanguage(localStorage.getItem(draftBase + '_language'));
+    picker.onchange = () => selectLanguage(picker.value);
     editor.session.on('change', () => {
-        if (saveTimeout) clearTimeout(saveTimeout);
-        saveTimeout = setTimeout(() => {
-            localStorage.setItem(storageKey, editor.getValue());
-        }, 500);
+        localStorage.setItem(storageKey, editor.getValue());
     });
 
     const autocompleteCheck = $('#autocomplete-check');
@@ -322,15 +336,15 @@ int main() {
     const submitBtn = $('#submit-btn');
 
     async function handleSubmit() {
-        const code = editor.getValue().trim();
-        if (!code) { showToast('请输入代码', 'warning'); return; }
+        const code = editor.getValue();
+        if (!code.trim()) { showToast('请输入代码', 'warning'); return; }
         try {
             submitBtn.disabled = true;
             submitBtn.classList.add('btn-loading');
             submitBtn.textContent = '提交中...';
             localStorage.setItem(storageKey, code);
             const runAll = $('#run-all-check') && $('#run-all-check').checked;
-            const result = await API.submit(parseInt(id), code, runAll);
+            const result = await API.submit(parseInt(id), code, runAll, language);
             showToast('提交成功，正在跳转结果页…', 'success', 1800);
             App.navigate('#/result/' + result.submission_id);
         } catch(e) {
@@ -370,7 +384,7 @@ int main() {
                 acList.innerHTML = codes.map((s, i) => `
                     <div class="ac-code-item" data-index="${i}">
                         <div class="ac-code-meta">
-                            <span class="ac-code-id">#${s.id}</span>
+                            <span class="ac-code-id">#${s.id} · ${languageName(s.language)}</span>
                             <span class="ac-code-date">${formatDate(s.created_at)}</span>
                             <span class="ac-code-perf">${s.total_time}ms / ${s.total_memory}KB</span>
                         </div>
@@ -380,6 +394,7 @@ int main() {
                 acList.querySelectorAll('.ac-code-item').forEach(item => {
                     item.addEventListener('click', () => {
                         const idx = parseInt(item.dataset.index);
+                        selectLanguage(codes[idx].language);
                         preAcCode = editor.getValue();
                         editor.setValue(codes[idx].code, -1);
                         editor.clearSelection();

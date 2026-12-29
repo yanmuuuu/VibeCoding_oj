@@ -14,7 +14,7 @@
 | 后端 | C++17，单进程 `vibeoj`（[cpp-httplib](https://github.com/yhirose/cpp-httplib) 同时提供 REST API 与静态文件） |
 | 数据库 | MySQL，C++ 连接池按需扩容，默认上限 12。Agent 独立复用至多 6 个只读连接 |
 | 认证 | Argon2id 密码哈希，随机 token 写入 `sessions`，Cookie 维持登录态 |
-| 判题 | `/usr/bin/g++ -O2 -std=c++17` 编译，线程池调度；每个测试点 `fork` 子进程，`setrlimit` 限制 CPU / 内存 / 输出 |
+| 判题 | GCC C++17、CPython 3、OpenJDK 17，线程池调度；每个测试点 `fork` 子进程，`setrlimit` 限制 CPU / 内存 / 输出 |
 | 模板 | ctemplate 渲染初始 HTML 骨架 |
 | 前端 | 原生 HTML / CSS / JS，Hash 路由 SPA，无 npm 构建；代码编辑用 ACE Editor |
 | 题目助手 | Python、FastAPI、LangGraph。只监听 `127.0.0.1`，按固定步骤做意图识别、检索、重排和回答 |
@@ -28,7 +28,7 @@
 ## 功能
 
 - **做题：** 题目列表（编号、标题、难度、通过率）、搜索与难度筛选、题目详情、公开样例（多组样例用单独一行 `---` 分隔，可复制）
-- **判题：** 提交 C++ 后异步判题，结果为 AC / WA / TLE / MLE / RE / CE / SE；默认首个非 AC 后停止，也可勾选「跑完全部测试点」。结果页用测试点网格展示状态、耗时和内存，不展示隐藏数据
+- **判题：** 选择 C++17、Python 3 或 Java 17 后异步判题，结果为 AC / WA / TLE / MLE / RE / CE / SE；默认首个非 AC 后停止，也可勾选「跑完全部测试点」。结果页用测试点网格展示状态、耗时和内存，不展示隐藏数据
 - **练习：** 按难度的个人进度、近一年提交热力图、错题本、内置题单（全部 / 简单 / 中等 / 困难）。登录后在「题单」新建私人题单，按题号或标题搜索并勾选 1～500 道公开题，进入详情可改名、调整题目或删除。删除不影响提交记录
 - **社区：** 讨论区与题目评论（Markdown、嵌套回复、点赞）、排行榜（简单 1 / 中等 2 / 困难 3，每题 AC 只计一次）、私信（未读角标、60 秒内撤回）、系统公告、他人公开主页
 - **录题：** 用户提交题面，管理员补标程和测试用例后审核；通过后写入正式题库，可不立即公开
@@ -68,9 +68,23 @@ Nginx → vibeoj (:8080) → MySQL
 
 ---
 
+## 提交程序
+
+从标准输入读取数据，只向标准输出写答案。三种语言共用题面的时间和内存限制，每个测试点重新启动进程，解释器或 JVM 的启动也计入开销。
+
+| 语言 | 提交要求 |
+|---|---|
+| C++17 | 使用 `main` 入口，编译选项为 `-O2 -std=c++17` |
+| Python 3 | 提交单个脚本，先做语法检查，再以 `python3 -I -S -B` 运行，只使用标准库 |
+| Java 17 | 使用无包名的 `public class Main` 和 `public static void main(String[] args)`，按 UTF-8 编译 |
+
+草稿按用户、题目和语言分别保存，切换语言时可恢复。加载 AC 代码会自动切换到对应语言，撤销可恢复该语言的草稿。后台生成期望输出仍使用 C++17 标程。
+
+已有实例升级请先阅读[容器部署指南](docker/README.md)，执行第 37、38 阶段增量迁移。旧提交自动归为 C++17。
+
 ## 快速开始
 
-依赖：`g++`、`make`、MySQL、`libmysqlclient-dev`、`libargon2-dev`、`libctemplate`、OpenSSL、zlib。安装步骤见 [SPEC.md](SPEC.md) 第 14 节。
+依赖：支持 Landlock ABI 3 的 Linux 内核、`libseccomp-dev`、`python3`、`openjdk-17-jdk-headless`、`g++`、`make`、MySQL、`libmysqlclient-dev`、`libargon2-dev`、`libctemplate`、OpenSSL、zlib。安装步骤见 [SPEC.md](SPEC.md) 第 14 节。
 
 ```bash
 git clone git@github.com:yanmuuuu/VibeCoding_oj.git
@@ -82,7 +96,7 @@ cp deploy/config.example.env deploy/local.env
 # 仅对全新 MySQL 实例执行，已有库先核对迁移记录
 sudo mysql < server/db/schema.sql
 sudo mysql vibeoj < server/db/migrate_phase34.sql
-sudo mysql vibeoj < server/db/seed.sql  # 可选示例题
+sudo mysql --default-character-set=utf8mb4 vibeoj < server/db/seed.sql  # 可选示例题
 # 创建与 local.env 匹配的应用账号并授予 vibeoj 库的读写权限
 make -j1 && make run-local
 # http://127.0.0.1:8081

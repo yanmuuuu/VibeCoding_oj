@@ -35,7 +35,7 @@ async function renderResult(main) {
             <div class="result-page">
                 <div class="result-header">
                     <a href="#/problems/${data.question_id}" class="back-link">← 返回题目</a>
-                    <span>提交 #${data.id}</span>
+                    <span>提交 #${data.id} · ${languageName(data.language)}</span>
                     <span>${escapeHtml(data.title)}</span>
                     <span>${formatDate(data.created_at)}</span>
                 </div>

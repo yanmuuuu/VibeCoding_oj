@@ -1,4 +1,6 @@
 #include "runner.hpp"
+#include "sandbox.hpp"
+#include <algorithm>
 #include "../util/tmpfile.hpp"
 #include "../config.hpp"
 #include "../util/logger.hpp"
@@ -28,7 +30,7 @@ static bool write_all(int fd, const char* data, size_t size) {
 }
 
 RunResult run_single(const std::string& binary_path, const TestCase& tc,
-                     int time_limit_sec, int memory_limit_mb) {
+                     int time_limit_sec, int memory_limit_mb, const std::string& language) {
     RunResult result;
     result.index = tc.order_index;
     result.expected_output = tc.expected_output;
@@ -70,6 +72,20 @@ RunResult run_single(const std::string& binary_path, const TestCase& tc,
     struct timeval start_tv, end_tv;
     gettimeofday(&start_tv, nullptr);
 
+    const bool java = language == "java";
+    const bool python = language == "python";
+    auto work = binary_path.substr(0, binary_path.rfind('/'));
+    auto heap = "-Xmx" + std::to_string(std::max(8, memory_limit_mb - 32)) + "m";
+    char* env[] = {const_cast<char*>("LANG=C.UTF-8"), nullptr};
+    // EOF means exec succeeded. A setup failure is distinct from user exit codes.
+    int setup[2];
+    if (pipe2(setup, O_CLOEXEC)) {
+        close(input_fd);
+        close(output_fd);
+        close(err_fd);
+        result.status = "SE";
+        return result;
+    }
     pid_t pid = fork();
     if (pid == 0) {
         struct rlimit rl;
@@ -79,6 +95,8 @@ RunResult run_single(const std::string& binary_path, const TestCase& tc,
         setrlimit(RLIMIT_CPU, &rl);
 
         rlim_t mem_bytes = (rlim_t)memory_limit_mb * 1024 * 1024;
+        // HotSpot reserves virtual address space. Check actual RSS below.
+        if (java) mem_bytes += 1024ULL * 1024 * 1024;
         rl.rlim_cur = mem_bytes;
         rl.rlim_max = mem_bytes + (1 * 1024 * 1024);
         setrlimit(RLIMIT_AS, &rl);
@@ -87,8 +105,8 @@ RunResult run_single(const std::string& binary_path, const TestCase& tc,
         rl.rlim_max = 0;
         setrlimit(RLIMIT_CORE, &rl);
 
-        rl.rlim_cur = 1;
-        rl.rlim_max = 1;
+        // JVM threads also count towards the UID-wide Linux process limit.
+        rl.rlim_cur = rl.rlim_max = java ? 160 : 1;
         setrlimit(RLIMIT_NPROC, &rl);
 
         // Allow file writes up to 10MB for output buffering
@@ -104,9 +122,24 @@ RunResult run_single(const std::string& binary_path, const TestCase& tc,
         close(output_fd);
         close(err_fd);
 
-        execl(binary_path.c_str(), binary_path.c_str(), nullptr);
+        if (!restrict_job(work, false, java)) {
+            write_all(setup[1], "!", 1);
+            _exit(125);
+        }
+        if (java) {
+            execle("/usr/bin/java", "java", "-XX:ActiveProcessorCount=1", "-XX:+UseSerialGC",
+                   "-XX:-UsePerfData", "-XX:-UseCompressedClassPointers", "-Xms4m", heap.c_str(),
+                   "-XX:ReservedCodeCacheSize=32m", "-XX:MaxMetaspaceSize=64m",
+                   "-XX:+ExitOnOutOfMemoryError", "-cp", ".", "Main", nullptr, env);
+        } else if (python) {
+            execle("/usr/bin/python3", "python3", "-I", "-S", "-B", "main.py", nullptr, env);
+        } else {
+            execle(binary_path.c_str(), "main", nullptr, env);
+        }
+        write_all(setup[1], "!", 1);
         _exit(127);
     } else if (pid > 0) {
+        close(setup[1]);
         close(input_fd);
         close(output_fd);
         close(err_fd);
@@ -120,11 +153,24 @@ RunResult run_single(const std::string& binary_path, const TestCase& tc,
         int waited = 0;
         bool timed_out = false;
 
+        bool over_memory = false;
         while (waited < max_wait_ms) {
             pid_t w = wait4(pid, &status, WNOHANG, &rusage);
             if (w > 0) break;
             if (w < 0) {
                 if (errno != EINTR) break;
+            }
+            if (java) {
+                auto path = "/proc/" + std::to_string(pid) + "/statm";
+                if (FILE* stats = fopen(path.c_str(), "r")) {
+                    long pages = 0;
+                    if (fscanf(stats, "%*d %ld", &pages) == 1 &&
+                        pages * sysconf(_SC_PAGESIZE) > memory_limit_mb * 1024LL * 1024) {
+                        over_memory = true;
+                        kill(pid, SIGKILL);
+                    }
+                    fclose(stats);
+                }
             }
             usleep(50000); // 50ms
             waited += 50;
@@ -163,12 +209,21 @@ RunResult run_single(const std::string& binary_path, const TestCase& tc,
         trim(result.actual_output);
         trim(result.expected_output);
 
+        char failure;
+        bool failed_setup = read(setup[0], &failure, 1) == 1;
+        close(setup[0]);
         int memory_limit_kb = memory_limit_mb * 1024;
-        if (timed_out) {
+        if (over_memory || result.memory_kb > memory_limit_kb) {
+            result.status = "MLE";
+        } else if (timed_out) {
             result.status = "TLE";
         } else if (WIFEXITED(status)) {
             int exit_code = WEXITSTATUS(status);
-            if (exit_code == 0) {
+            if (failed_setup) {
+                result.status = "SE";
+            } else if (java && exit_code == 3 && result.actual_output.find("OutOfMemoryError") != std::string::npos) {
+                result.status = "MLE";
+            } else if (exit_code == 0) {
                 if (result.actual_output == result.expected_output) {
                     result.status = "AC";
                 } else {
@@ -205,6 +260,8 @@ RunResult run_single(const std::string& binary_path, const TestCase& tc,
         if (output_fd >= 0) close(output_fd);
         if (err_fd >= 0) close(err_fd);
         result.status = "SE";
+        close(setup[0]);
+        close(setup[1]);
         LOG_ERROR("Runner: fork() failed for test case #" + std::to_string(tc.order_index));
     }
 

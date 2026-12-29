@@ -20,4 +20,4 @@ struct RunResult {
 };
 
 RunResult run_single(const std::string& binary_path, const TestCase& tc,
-                     int time_limit_sec, int memory_limit_mb);
+                     int time_limit_sec, int memory_limit_mb, const std::string& language = "cpp");

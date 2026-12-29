@@ -30,7 +30,7 @@ find web/js -name '*.js' -exec node --check {} \;
 |---|---|
 | **项目名称** | MioOJ（用户可见品牌名；后端二进制/数据库等内部标识仍为 `vibeoj`） |
 | **定位** | 个人学习项目 |
-| **模式** | ACM（stdin/stdout），仅 C++ |
+| **模式** | ACM（stdin/stdout），C++17、Python 3、Java 17 |
 | **前端** | 原生 HTML + CSS + JS（SPA + Hash 路由）+ ACE Editor (CDN) |
 | **后端** | C++ (cpp-httplib) 一体化：API Server + 静态文件 + ctemplate 模板 |
 | **数据存储** | MySQL 保存 OJ 业务数据，PostgreSQL 保存助手档案、偏好和对话，Milvus 存方法向量 |
@@ -154,9 +154,9 @@ find web/js -name '*.js' -exec node --check {} \;
 
 助手通过 MySQL 视图读取登录态、题面和提交状态。题目保存、可见性变化或删除后，OJ 通知助手同步索引。同步失败不回滚题库变更。返回卡片前重新核对题目可见性。推荐只解释匹配原因，讲解可给出步骤和复杂度，不提供标程或隐藏测试点。详见 [助手规格](agent/spec.md)。
 
-## 3. 后续功能
+## 3. 近期交付
 
-- 多语言判题（Java、Python 等）
+- [x] 多语言判题（Phase 38），保留旧 C++ 草稿和提交。
 - [x] 私人题单（Phase 37），支持创建、编辑、删除和 AC 进度。
 
 ## 3.1 生产部署
@@ -907,7 +907,7 @@ MioOJ/
 │  左侧：题目面板 (可调宽度) │║│  右侧：ACE 代码编辑器面板                      │
 │                            │║│  [主题: Monokai ▼]                           │
 │                            │  ┌──────────────────────────────────────┐   │
-│  【题目描述】                │  │ 代码编辑器 (C++) - ACE Editor         │   │
+│  【题目描述】                │  │ 代码编辑器 (语言选择) - ACE Editor         │   │
 │  给定两个整数 a 和 b，      │  │ ┌──────────────────────────────────┐ │   │
 │  输出 a+b。                 │  │ │ #include <iostream>              │ │   │
 │                            │  │ │ using namespace std;             │ │   │
@@ -1241,7 +1241,7 @@ MioOJ/
 - [x] 公开主页「发私信」按钮（对他人显示；对自己隐藏）（Phase 29）
 - [x] 私信页 `#/messages?user=:id` 深链自动打开会话（Phase 29）
 
-> 多语言判题仍在规划中，容器部署见 §3.1。
+> 多语言判题见 Phase 38，容器部署见 §3.1。
 
 ### Phase 14 — 体验优化
 - [x] 测试数据隐私保护：`detail_json` 移除 `input`/`expected`/`actual` 字段，结果页只显示状态、耗时、内存
@@ -1460,6 +1460,18 @@ MioOJ/
 - [x] 样例卡片补充相册模式/LeetCode 白模式双主题样式、切换动效、hover 反馈
 - [x] 管理员新建/编辑题目、三步向导、录题审核、普通用户录题页统一提示多组公开示例填写规则
 
+### Phase 37 — 私人题单
+
+- [x] `problem_sets` 记录所有者和名称，`problem_set_items` 以题单和题目为联合主键。删除用户、题单或题目时级联清理对应关系。
+- [x] 登录后通过 `POST /api/problem-sets` 新建，`PUT /api/problem-sets/mine-{id}` 整体更新。请求示例为 `{"title":"复习","question_ids":"1,2"}`，使用数据库题目 ID。仅接受 1～500 道不重复的公开题，名称最长 60 个字符，更新失败回滚。
+- [x] 列表和详情沿用 GET 接口，删除用 DELETE。非所有者读取、修改、删除均返回 404，隐藏题不计入进度。
+
+### Phase 38 — 多语言判题
+
+- [x] `POST /api/submit` 的 `language` 接受 `cpp`、`python`、`java`，省略默认 cpp。源码最多 65535 字节。结果、历史和 AC 代码均返回语言。旧记录由迁移补齐 cpp。
+- [x] 每次提交有独立临时目录，编译和运行使用固定程序路径、受限环境、Landlock 和 seccomp。Python 先检查语法，Java 入口为 Main，关闭注解处理。JVM 单独限制堆，按进程常驻内存检查题目内存。资源限制和系统调用过滤仍需配合部署层隔离。
+- [x] C++ 保留原草稿键，其他语言追加语言后缀。编辑器可切换语言、加载并撤销相应的 AC 代码。
+
 ## 12. 验收标准
 
 | 编号 | 验收项 | 标准 |
@@ -1468,7 +1480,7 @@ MioOJ/
 | AC-2 | 未登录拦截 | 未登录访问任何需鉴权页面跳转 `#/login` |
 | AC-3 | 题目列表 | 仅显示 `is_visible=1` 的题目，含 **展示编号 `display_index`（从 0 起）**、标题、限制 |
 | AC-4 | 题目详情 | 显示完整描述、输入输出格式、样例、限制 |
-| AC-5 | 代码提交 | 提交 C++ 代码，返回 submission_id，前端跳转到 `#/result/:id` 页面 |
+| AC-5 | 代码提交 | 提交支持语言的代码，返回 submission_id，前端跳转到 `#/result/:id` 页面 |
 | AC-6 | AC 判定 | 所有测试点输出完全匹配 → 总状态 AC |
 | AC-7 | WA 判定 | 任一测试点输出不匹配 → 总状态 WA |
 | AC-8 | TLE 判定 | 用户代码运行超时 → 进程被 RLIMIT_CPU 杀死 → 总状态 TLE |
@@ -1581,7 +1593,7 @@ MioOJ/
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y g++ make libmysqlclient-dev libssl-dev libargon2-dev libctemplate-dev zlib1g-dev mysql-server
+sudo apt-get install -y g++ python3 openjdk-17-jdk-headless libseccomp-dev make libmysqlclient-dev libssl-dev libargon2-dev libctemplate-dev zlib1g-dev mysql-server
 cp deploy/config.example.env deploy/local.env
 ```
 

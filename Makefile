@@ -4,7 +4,7 @@ OPTFLAGS ?= -O2
 CXXFLAGS = -std=c++17 $(OPTFLAGS) -Wall -Wextra -Wno-deprecated-declarations \
            -Iserver/include -I/usr/include/mysql \
            -DCPPHTTPLIB_OPENSSL_SUPPORT
-LDFLAGS  = -lmysqlclient -lssl -lcrypto -largon2 \
+LDFLAGS  = -lseccomp -lmysqlclient -lssl -lcrypto -largon2 \
            -L/usr/local/lib -lctemplate -lpthread -lz -lrt
 
 SERVER_SRC = $(shell find server -name '*.cpp')

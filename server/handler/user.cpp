@@ -57,7 +57,7 @@ void register_user_routes(httplib::Server& svr) {
 
         auto db = g_db->acquire();
         db->query("SELECT s.id, s.question_id, q.title, q.difficulty, s.status, "
-                  "s.total_time, s.total_memory, s.created_at "
+                  "s.total_time, s.total_memory, s.created_at, s.language "
                   "FROM submissions s JOIN questions q ON s.question_id = q.id "
                   "WHERE s.user_id=" + std::to_string(user.id) +
                   " ORDER BY s.id DESC LIMIT " + std::to_string(per_page) +
@@ -72,6 +72,7 @@ void register_user_routes(httplib::Server& svr) {
             if (!first) json << ",";
             first = false;
             json << "{\"id\":" << row[0]
+                 << ",\"language\":\"" << row[8] << "\""
                  << ",\"question_id\":" << row[1]
                  << ",\"title\":\"" << json_escape(row[2] ? row[2] : "") << "\""
                  << ",\"difficulty\":\"" << (row[3] ? row[3] : "简单") << "\""
@@ -96,7 +97,7 @@ void register_user_routes(httplib::Server& svr) {
 
         int question_id = std::stoi(req.matches[1]);
         auto db = g_db->acquire();
-        db->query("SELECT code FROM submissions WHERE user_id=" + std::to_string(user.id) +
+        db->query("SELECT code, language FROM submissions WHERE user_id=" + std::to_string(user.id) +
                   " AND question_id=" + std::to_string(question_id) +
                   " AND status='AC' ORDER BY id DESC LIMIT 1");
 
@@ -104,7 +105,7 @@ void register_user_routes(httplib::Server& svr) {
         std::ostringstream json;
         if (result && mysql_num_rows(result) > 0) {
             MYSQL_ROW row = mysql_fetch_row(result);
-            json << "{\"found\":true,\"code\":\"" << json_escape(row[0] ? row[0] : "") << "\"}";
+            json << "{\"found\":true,\"language\":\"" << row[1] << "\",\"code\":\"" << json_escape(row[0] ? row[0] : "") << "\"}";
         } else {
             json << "{\"found\":false,\"code\":\"\"}";
         }
@@ -122,7 +123,7 @@ void register_user_routes(httplib::Server& svr) {
 
         int question_id = std::stoi(req.matches[1]);
         auto db = g_db->acquire();
-        db->query("SELECT id, code, total_time, total_memory, created_at "
+        db->query("SELECT id, code, total_time, total_memory, created_at, language "
                   "FROM submissions WHERE user_id=" + std::to_string(user.id) +
                   " AND question_id=" + std::to_string(question_id) +
                   " AND status='AC' ORDER BY id DESC");
@@ -136,6 +137,7 @@ void register_user_routes(httplib::Server& svr) {
             if (!first) json << ",";
             first = false;
             json << "{\"id\":" << (row[0] ? row[0] : "0")
+                 << ",\"language\":\"" << row[5] << "\""
                  << ",\"code\":\"" << json_escape(row[1] ? row[1] : "") << "\""
                  << ",\"total_time\":" << (row[2] ? row[2] : "0")
                  << ",\"total_memory\":" << (row[3] ? row[3] : "0")

@@ -47,6 +47,7 @@ target_link_libraries(vibeoj
     ${ARGON2_LIB}
     ${CTEMPLATE_LIBRARIES}
     ${ZLIB_LIBRARIES}
+    seccomp
     pthread
     rt
 )
