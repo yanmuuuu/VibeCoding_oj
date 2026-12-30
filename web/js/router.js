@@ -131,7 +131,8 @@ const App = {
     route() {
         const raw = window.location.hash.slice(1) || '/';
         this._wanted = raw;
-        if (this._renderLoop) return;
+        // A duplicate hashchange would let _drain finish before its promise is assigned.
+        if (this._renderLoop || raw === this._painted) return;
         this._renderLoop = this._drain();
     },
     async _drain() {
